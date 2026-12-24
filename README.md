@@ -3,7 +3,7 @@
 Aplikasi Android native pengelolaan keuangan pribadi — modern, profesional,
 aman, responsif, dengan sistem pencatatan transaksi lengkap.
 
-- **Package**: `com.fantrative.transactionflow`
+- **Package (applicationId)**: `com.fantrative.transaction.flow` (terdaftar di konsol Firebase; namespace Kotlin tetap `com.fantrative.transactionflow`)
 - **Bahasa**: Kotlin (Jetpack Compose + Material 3)
 - **Database utama**: Firebase Cloud Firestore (cache offline persisten bawaan)
 - **Autentikasi**: Firebase Authentication (Google Sign-In via Credential Manager + Email/Password)
@@ -32,9 +32,10 @@ aman, responsif, dengan sistem pencatatan transaksi lengkap.
 ## Cara membuka proyek
 
 1. Buka folder ini di **Android Studio** (Hedgehog atau lebih baru).
-2. Ikuti **FIREBASE_SETUP.md** — letakkan `google-services.json` Anda di folder `app/`.
-   (Tanpa file itu proyek tetap bisa dikompilasi; aplikasi menampilkan halaman
-   petunjuk, bukan crash.)
+2. Konfigurasi Firebase **sudah terintegrasi**: `app/google-services.json` dari
+   proyek `transaction-flow-381d1` sudah ada dan plugin google-services 4.6.0
+   aktif. Langkah yang tersisa (aktifkan Authentication, buat Firestore,
+   SHA-1 untuk Login Google, rules & index) ada di **FIREBASE_SETUP.md**.
 3. Build:
    ```bash
    ./gradlew assembleDebug        # APK debug

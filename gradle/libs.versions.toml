@@ -10,8 +10,11 @@ composeBom = "2024.12.01"
 navigationCompose = "2.8.5"
 hilt = "2.57.2"
 hiltExt = "1.2.0"
+# BoM 33.7.0 sengaja dipertahankan (bukan 35.x): seluruh artefak Firebase
+# 35.x dikompilasi dengan metadata Kotlin 2.4 yang tidak terbaca oleh
+# Kotlin 2.1.0 di proyek ini (terverifikasi saat kompilasi). Lihat README.
 firebaseBom = "33.7.0"
-googleServices = "4.4.2"
+googleServices = "4.6.0"
 credentials = "1.3.0"
 googleid = "1.1.1"
 mlkitTextRecognition = "16.0.1"
@@ -56,6 +59,7 @@ hilt-work = { group = "androidx.hilt", name = "hilt-work", version.ref = "hiltEx
 hilt-ext-compiler = { group = "androidx.hilt", name = "hilt-compiler", version.ref = "hiltExt" }
 
 firebase-bom = { group = "com.google.firebase", name = "firebase-bom", version.ref = "firebaseBom" }
+firebase-analytics = { group = "com.google.firebase", name = "firebase-analytics" }
 firebase-auth = { group = "com.google.firebase", name = "firebase-auth" }
 firebase-firestore = { group = "com.google.firebase", name = "firebase-firestore" }
 

@@ -1,44 +1,54 @@
 # Panduan Konfigurasi Firebase — Transaction Flow
 
-Aplikasi ini TIDAK menyertakan `google-services.json` karena berkas tersebut
-berisi identifier proyek Anda dan harus dibuat dari konsol Firebase Anda
-sendiri. Tanpa berkas itu proyek tetap bisa dikompilasi — aplikasi menampilkan
-halaman petunjuk, bukan crash. Setelah berkas tersedia, seluruh fitur
-aktif otomatis.
+## Status integrasi (sudah selesai)
 
-## Langkah 1 — Buat proyek Firebase
+- `app/google-services.json` dari proyek Firebase **transaction-flow-381d1**
+  sudah diletakkan di folder `app/`.
+- Plugin Gradle **google-services 4.6.0** aktif dan terverifikasi: resource
+  `google_api_key` & `google_app_id` sudah benar-benar diinjeksi ke APK.
+- `applicationId` = **`com.fantrative.transaction.flow`** — sudah disamakan
+  dengan `package_name` pada konfigurasi Firebase (namespace Kotlin tetap
+  `com.fantrative.transactionflow`; keduanya sengaja dipisah).
+- Build `compileDebugKotlin`, `assembleDebug`, dan 46 unit test semuanya lolos
+  dengan konfigurasi ini.
 
-1. Buka https://console.firebase.google.com → **Add project**.
-2. Beri nama (mis. "Transaction Flow") → lanjutkan (Google Analytics opsional).
+## Yang masih perlu Anda lakukan di konsol Firebase
 
-## Langkah 2 — Daftarkan aplikasi Android
-
-1. **Project settings → Your apps → Android icon**.
-2. Android package name: **`com.fantrative.transactionflow`**
-   (harus persis — tidak boleh berbeda).
-3. (Opsional) SHA-1 untuk Google Sign-In:
-   ```bash
-   cd app && keytool -list -v -keystore ~/.android/debug.keystore -alias androiddebugkey -storepass android -keypass android | grep SHA1
-   ```
-   Tempel nilai SHA-1 di form. **Tanpa SHA-1, login Google akan gagal.**
-4. Klik **Register app** → **Download `google-services.json`**.
-5. Letakkan berkas di **`app/google-services.json`** (di dalam folder app/).
-6. Build ulang: `./gradlew assembleDebug`.
-
-## Langkah 3 — Aktifkan Authentication
+### 1. Aktifkan Authentication
 
 Firebase Console → **Authentication → Get started → Sign-in method**:
 
 1. **Email/Password** → Enable → Save.
 2. **Google** → Enable → pilih project support email → Save.
 
-## Langkah 4 — Buat Cloud Firestore
+### 2. Tambahkan SHA-1 agar Login Google aktif
+
+`google-services.json` saat ini memiliki `oauth_client: []`, sehingga tombol
+"Masuk dengan Google" di aplikasi masih menampilkan pesan "belum
+dikonfigurasi" (desain aman: tidak crash). Untuk mengaktifkannya:
+
+```bash
+cd app && keytool -list -v -keystore ~/.android/debug.keystore \
+  -alias androiddebugkey -storepass android -keypass android | grep SHA1
+```
+
+1. Tempel SHA-1 di **Project settings → Your apps → (aplikasi Android)
+   com.fantrative.transaction.flow → Add fingerprint**.
+2. **Download ulang `google-services.json`** dan timpa `app/google-services.json`
+   (berkas baru akan memuat `oauth_client` + `default_web_client_id`).
+3. Build ulang: `./gradlew assembleDebug`.
+4. Aktifkan juga penyedia **Google** di Authentication (langkah 1).
+
+> Login Google hanya berfungsi di perangkat/emulator dengan Google Play
+> Services. Login email sudah berfungsi tanpa SHA-1.
+
+### 3. Buat Cloud Firestore
 
 1. **Build → Firestore Database → Create database**.
 2. Pilih lokasi (mis. `asia-southeast2` untuk Jakarta).
-3. Mulai dalam mode production (rules sudah disediakan — langkah 5).
+3. Mulai dalam mode production (rules sudah disediakan — langkah 4).
 
-## Langkah 5 — Terapkan Security Rules
+### 4. Terapkan Security Rules
 
 Salin seluruh isi **`firestore.rules`** (di akar proyek) ke
 **Firestore → Rules → Edit rules → Publish**.
@@ -47,7 +57,7 @@ Inti aturan: hanya pemilik UID yang dapat membaca/mengubah data di
 `users/{uid}/...`, jumlah/nominal divalidasi tipe dan rentangnya, audit log
 bersifat tambah-saja.
 
-## Langkah 6 — Terapkan Composite Indexes
+### 5. Terapkan Composite Indexes
 
 **Cara cepat (butuh Firebase CLI):**
 
@@ -68,18 +78,21 @@ tercantum di `firestore.indexes.json`:
 - `transactions`: (categoryId, dateIso DESC, createdAt DESC)
 - `transactions`: (transferId, direction)
 
-## Langkah 7 — Verifikasi
+### 6. Verifikasi
 
 1. Jalankan aplikasi → login dengan email → daftar akun baru.
 2. Pastikan di Firestore muncul `users/{uid}` berisi `accounts` (Saldo & Cash)
    dan `categories` (kategori bawaan).
-3. Coba login Google di perangkat fisik (butuh Play Services).
+3. Coba login Google di perangkat fisik (setelah SHA-1 ditambahkan).
 
 ## Catatan penting
 
-- **Jangan pernah commit `google-services.json`` ke repositori publik**
-  (`.gitignore` sudah mengecualikannya).
-- Login Google di **emulator tanpa Google Play** akan gagal — gunakan
-  perangkat fisik atau emulator dengan Play Store.
+- **Jangan pernah commit `google-services.json` ke repositori publik**
+  (`.gitignore` sudah mengecualikannya; berkas di folder app/ bersifat lokal).
+- Versi Firebase BoM sengaja dikunci ke **33.7.0**, bukan 35.x: artefak
+  Firebase 35.x dikompilasi dengan metadata Kotlin 2.4 yang tidak terbaca
+  oleh Kotlin 2.1.0 pada proyek ini (terverifikasi saat kompilasi).
 - Bila menambah SHA-1 rilis, tambahkan juga fingerprint keystore produksi
   di Project settings sebelum membuat signed APK.
+- Ketika suatu saat Kotlin proyek di-upgrade ke ≥ 2.2, BoM boleh dinaikkan
+  ke 35.x tanpa perubahan kode lainnya.

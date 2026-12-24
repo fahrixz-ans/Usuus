@@ -29,7 +29,11 @@ android {
     compileSdk = 35
 
     defaultConfig {
-        applicationId = "com.fantrative.transactionflow"
+        // Harus sama persis dengan package_name di app/google-services.json
+        // (com.fantrative.transaction.flow, terdaftar di konsol Firebase).
+        // Namespace Kotlin tetap com.fantrative.transactionflow — keduanya
+        // sengaja dipisah (applicationId ≠ namespace).
+        applicationId = "com.fantrative.transaction.flow"
         minSdk = 24
         targetSdk = 35
         versionCode = 1
@@ -107,6 +111,9 @@ dependencies {
     ksp(libs.hilt.ext.compiler)
 
     implementation(platform(libs.firebase.bom))
+    // Catatan: firebase-analytics (contoh umum dari konsol Firebase) tidak
+    // disertakan karena tidak dipakai aplikasi dan menarik artefak berbasis
+    // Kotlin metadata baru yang tidak kompatibel dengan Kotlin 2.1.0.
     implementation(libs.firebase.auth)
     implementation(libs.firebase.firestore)
 
