@@ -48,7 +48,20 @@ class UserRepositoryImpl @Inject constructor(
         val userRef = db.document(FirestorePaths.userDoc(profile.uid))
         val existing = userRef.get().await()
         if (existing.exists()) {
-            userRef.update("lastLoginAt", FieldValue.serverTimestamp())
+            // Profil sudah ada (termasuk setelah linking akun tamu): cerminan
+            // status autentikasi terbaru tanpa membuat profil ganda.
+            userRef.update(
+                mapOf(
+                    "displayName" to (existing.getString("displayName")
+                        ?.takeIf { it.isNotBlank() } ?: profile.displayName),
+                    "email" to profile.email,
+                    "emailVerified" to profile.emailVerified,
+                    "phoneNumber" to profile.phoneNumber,
+                    "isAnonymous" to profile.isAnonymous,
+                    "photoUrl" to (existing.getString("photoUrl") ?: profile.photoUrl),
+                    "lastLoginAt" to FieldValue.serverTimestamp(),
+                )
+            )
             return@appResult Unit
         }
         // Data awal: profil + 2 akun default (saldo Rp0) + kategori bawaan.
@@ -138,6 +151,8 @@ private fun com.google.firebase.firestore.DocumentSnapshot.toProfile(): UserProf
         email = getString("email") ?: "",
         photoUrl = getString("photoUrl") ?: "",
         emailVerified = getBoolean("emailVerified") ?: false,
+        phoneNumber = getString("phoneNumber") ?: "",
+        isAnonymous = getBoolean("isAnonymous") ?: false,
         createdAt = (get("createdAt") as? com.google.firebase.Timestamp)
             ?.toDate()?.time ?: 0L,
         lastLoginAt = (get("lastLoginAt") as? com.google.firebase.Timestamp)
@@ -149,6 +164,8 @@ private fun profileToMap(p: UserProfile, isNew: Boolean): Map<String, Any?> = ma
     "email" to p.email,
     "photoUrl" to p.photoUrl,
     "emailVerified" to p.emailVerified,
+    "phoneNumber" to p.phoneNumber,
+    "isAnonymous" to p.isAnonymous,
     "createdAt" to if (isNew) FieldValue.serverTimestamp() else p.createdAt,
     "lastLoginAt" to if (isNew) FieldValue.serverTimestamp() else p.lastLoginAt,
 )

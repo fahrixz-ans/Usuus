@@ -23,6 +23,7 @@ import androidx.compose.material.icons.filled.Category
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Handshake
 import androidx.compose.material.icons.filled.Logout
+import androidx.compose.material.icons.filled.ManageAccounts
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PieChart
@@ -79,6 +80,7 @@ private val moreMenuItems = listOf(
     MoreMenuItem("Pengaturan Notifikasi", Icons.Filled.Notifications, Routes.NOTIFICATION_SETTINGS),
     MoreMenuItem("Pengaturan Aplikasi", Icons.Filled.Settings, Routes.SETTINGS),
     MoreMenuItem("Profil Saya", Icons.Filled.Person, Routes.PROFILE),
+    MoreMenuItem("Pusat Autentikasi", Icons.Filled.ManageAccounts, Routes.AUTH_CENTER),
 )
 
 /**

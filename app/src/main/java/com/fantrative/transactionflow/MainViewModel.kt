@@ -76,13 +76,19 @@ class MainViewModel @Inject constructor(
     }
 
     private suspend fun onUserAuthenticated(state: AuthState.Authenticated) {
+        // Sesi tamu tanpa email memakai nama default "Tamu".
+        val fallbackName = when {
+            state.isAnonymous -> "Tamu"
+            state.email.isNotBlank() -> state.email.substringBefore('@')
+            else -> "Tamu"
+        }
         val profile = UserProfile(
             uid = state.uid,
-            displayName = state.displayName.ifBlank {
-                state.email.substringBefore('@')
-            },
+            displayName = state.displayName.ifBlank { fallbackName },
             email = state.email,
             emailVerified = state.emailVerified,
+            phoneNumber = state.phoneNumber,
+            isAnonymous = state.isAnonymous,
             lastLoginAt = System.currentTimeMillis(),
         )
         val ensureResult = userRepository.ensureUserInitialized(profile)

@@ -49,7 +49,10 @@ import com.fantrative.transactionflow.core.AppResult
 import com.fantrative.transactionflow.core.DateUtils
 import com.fantrative.transactionflow.data.firebase.CurrentUser
 import com.fantrative.transactionflow.domain.model.UserProfile
+import com.fantrative.transactionflow.domain.repository.AuthRepository
+import com.fantrative.transactionflow.domain.repository.AuthState
 import com.fantrative.transactionflow.domain.repository.UserRepository
+import com.fantrative.transactionflow.navigation.Routes
 import com.fantrative.transactionflow.ui.components.ErrorState
 import com.fantrative.transactionflow.ui.components.PrimaryButton
 import com.fantrative.transactionflow.ui.components.SectionTitle
@@ -76,6 +79,9 @@ data class ProfileUiState(
     val loading: Boolean = true,
     val saving: Boolean = false,
     val message: String? = null,
+    /** Sesi tamu aktif (untuk chip MODE TAMU). */
+    val isGuest: Boolean = false,
+    val phoneNumber: String = "",
 )
 
 /**
@@ -85,6 +91,7 @@ data class ProfileUiState(
 @HiltViewModel
 class ProfileViewModel @Inject constructor(
     private val userRepository: UserRepository,
+    private val authRepository: AuthRepository,
     currentUser: CurrentUser,
 ) : ViewModel() {
 
@@ -102,6 +109,19 @@ class ProfileViewModel @Inject constructor(
             }
             profileFlow.collect { profile ->
                 _uiState.update { it.copy(profile = profile, loading = false) }
+            }
+        }
+        // Status tamu & nomor telepon realtime dari Firebase Auth.
+        viewModelScope.launch {
+            authRepository.authState.collect { authState ->
+                if (authState is AuthState.Authenticated) {
+                    _uiState.update {
+                        it.copy(
+                            isGuest = authState.isAnonymous,
+                            phoneNumber = authState.phoneNumber,
+                        )
+                    }
+                }
             }
         }
     }
@@ -232,6 +252,9 @@ fun ProfileScreen(navController: NavHostController) {
 
                     // Nama, email + status verifikasi, tanggal bergabung.
                     TFCard(modifier = Modifier.fillMaxWidth()) {
+                        if (uiState.isGuest) {
+                            StatusChip(label = "MODE TAMU", positive = false)
+                        }
                         TFTextField(
                             label = "Nama",
                             value = nameInput,
@@ -281,7 +304,7 @@ fun ProfileScreen(navController: NavHostController) {
                         }
                     }
 
-                    // Info akun: ID pengguna.
+                    // Info akun: ID pengguna + pintasan Pusat Autentikasi.
                     SectionTitle("Info Akun", modifier = Modifier.fillMaxWidth())
                     TFCard(modifier = Modifier.fillMaxWidth()) {
                         Text(
@@ -293,6 +316,21 @@ fun ProfileScreen(navController: NavHostController) {
                             text = uiState.uid.orEmpty(),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        if (uiState.phoneNumber.isNotBlank()) {
+                            Text(
+                                text = "Nomor: ${uiState.phoneNumber}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        PrimaryButton(
+                            text = "Buka Pusat Autentikasi",
+                            onClick = {
+                                navController.navigate(Routes.AUTH_CENTER) {
+                                    launchSingleTop = true
+                                }
+                            },
                         )
                     }
                     Spacer(Modifier.height(12.dp))

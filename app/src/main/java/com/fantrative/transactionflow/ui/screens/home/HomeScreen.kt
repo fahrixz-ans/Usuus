@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -121,8 +122,10 @@ fun HomeScreen(navController: NavHostController) {
             }
 
             else -> {
+                val isGuest by viewModel.isGuest.collectAsStateWithLifecycle()
                 HomeContent(
                     uiState = uiState,
+                    isGuest = isGuest,
                     navController = navController,
                     modifier = contentModifier,
                 )
@@ -174,6 +177,7 @@ private fun HomeLoadingSkeleton(modifier: Modifier = Modifier) {
 @Composable
 private fun HomeContent(
     uiState: HomeUiState,
+    isGuest: Boolean,
     navController: NavHostController,
     modifier: Modifier = Modifier,
 ) {
@@ -183,6 +187,14 @@ private fun HomeContent(
             .padding(bottom = 96.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
+        // Banner MODE TAMU: ajakan menghubungkan akun permanen.
+        if (isGuest) {
+            GuestBannerCard(
+                onConnect = {
+                    navController.navigateSingleTop(Routes.CONNECT_ACCOUNT)
+                },
+            )
+        }
         HomeBalanceCard(
             totalBalance = uiState.totalBalance,
             hidden = uiState.hideBalance,
@@ -225,6 +237,44 @@ private fun HomeContent(
                 navController.navigateSingleTop(Routes.transactionDetail(transactionId))
             },
         )
+    }
+}
+
+/** Banner tamu di beranda: status MODE TAMU + tombol hubungkan akun. */
+@Composable
+private fun GuestBannerCard(onConnect: () -> Unit) {
+    androidx.compose.material3.Surface(
+        shape = MaterialTheme.shapes.medium,
+        color = MaterialTheme.colorScheme.secondaryContainer,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable(onClick = onConnect)
+                .padding(14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "MODE TAMU",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSecondaryContainer,
+                )
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    text = "Data tamu sulit dipulihkan bila sesi hilang. " +
+                        "Hubungkan akun agar tersimpan aman.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSecondaryContainer,
+                )
+            }
+            androidx.compose.material3.FilledTonalButton(onClick = onConnect) {
+                Text("Hubungkan")
+            }
+        }
     }
 }
 

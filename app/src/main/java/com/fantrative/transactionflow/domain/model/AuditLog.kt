@@ -27,6 +27,14 @@ enum class AuditEvent {
     APP_LOCK_OPENED,
     APP_LOCK_FAILED,
     RESTORE_REJECTED,
+    // Event Authentication Center
+    GUEST_SESSION_STARTED,
+    GUEST_UPGRADED,
+    PROVIDER_LINKED,
+    PROVIDER_UNLINKED,
+    PHONE_OTP_SENT,
+    PASSWORD_CHANGED,
+    ACCOUNT_DELETED,
 }
 
 data class AuditLogEntry(

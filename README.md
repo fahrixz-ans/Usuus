@@ -39,9 +39,32 @@ aman, responsif, dengan sistem pencatatan transaksi lengkap.
 3. Build:
    ```bash
    ./gradlew assembleDebug        # APK debug
-   ./gradlew testDebugUnitTest    # 46 unit test
+   ./gradlew testDebugUnitTest    # 71 unit test
    ./gradlew connectedDebugAndroidTest  # UI test (butuh emulator/perangkat)
    ```
+
+## Authentication Center
+
+Lima metode autentikasi nyata berbasis Firebase:
+
+| Metode | Implementasi | Status tombol |
+| --- | --- | --- |
+| Email & Kata Sandi | Firebase Auth + verifikasi email + reset | Selalu (provider aktif) |
+| Nomor Telepon (OTP) | Firebase Phone Auth (E.164, 6 kotak OTP, hitung mundur kirim ulang, pembatas percobaan) | Selalu (provider aktif) |
+| Google | Credential Manager (Google Identity Services) + ID token | Hanya bila `default_web_client_id` ada di google-services.json (setelah SHA-1 ditambahkan) |
+| Apple | OAuth `apple.com` resmi Firebase | **Tersembunyi** sampai `AuthProviders.APPLE_AUTH_ENABLED = true` + konfigurasi Apple Developer (tidak ada tombol palsu) |
+| Tamu | Firebase Anonymous Auth + popup konfirmasi + banner MODE TAMU | Selalu (provider aktif) |
+
+Fitur pengelolaan akun: **account linking** (upgrade tamu → permanen dengan
+UID dan data yang sama), pusat autentikasi di Profil/Lainnya (status provider,
+connect/unlink dengan proteksi metode terakhir, ubah kata sandi dengan
+reauth, hapus akun dengan penghapusan data Firestore), konflik kredensial
+ditangani tanpa penggabungan otomatis. Ketersediaan provider dikendalikan
+`domain/auth/AuthProviders.kt` (kelola developer, bukan asumsi SDK).
+
+Desain auth: monokrom fintech (hitam/putih/abu-abu), light & dark mengikuti
+pengaturan tema aplikasi, animasi halus yang menghormati preferensi
+reduced-motion, dan seluruh komponen reusable di `ui/screens/auth/AuthComponents.kt`.
 
 ## Struktur kode
 

@@ -12,6 +12,9 @@ object Routes {
     const val REGISTER = "register"
     const val FORGOT_PASSWORD = "forgot_password"
     const val VERIFY_EMAIL = "verify_email"
+    const val PHONE_AUTH = "phone_auth?linkMode={linkMode}"
+    const val CONNECT_ACCOUNT = "connect_account"
+    const val AUTH_CENTER = "auth_center"
 
     // Tab utama (bottom nav 5 bagian)
     const val HOME = "home"
@@ -69,6 +72,11 @@ object Routes {
     const val ARG_BILL_ID = "billId"
     const val ARG_SUBSCRIPTION_ID = "subscriptionId"
     const val ARG_RECURRING_ID = "recurringId"
+    const val ARG_LINK_MODE = "linkMode"
+
+    /** Layar OTP: mode login (false) atau hubungkan ke akun tamu (true). */
+    fun phoneAuth(linkMode: Boolean = false): String =
+        "phone_auth?linkMode=$linkMode"
 
     fun addTransaction(editId: String? = null): String =
         if (editId == null) "add_transaction?editId=" else "add_transaction?editId=$editId"

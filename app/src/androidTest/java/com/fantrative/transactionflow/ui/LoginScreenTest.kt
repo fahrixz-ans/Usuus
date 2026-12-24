@@ -29,8 +29,7 @@ class LoginScreenTest {
     @get:Rule(order = 1)
     val composeRule = createAndroidComposeRule<androidx.activity.ComponentActivity>()
 
-    @Test
-    fun tombolMasukNonaktifSaatFormKosong() {
+    private fun setContent() {
         composeRule.setContent {
             TransactionFlowTheme {
                 LoginScreen(
@@ -39,19 +38,17 @@ class LoginScreenTest {
                 )
             }
         }
+    }
+
+    @Test
+    fun tombolMasukNonaktifSaatFormKosong() {
+        setContent()
         composeRule.onNodeWithText("Masuk").assertIsNotEnabled()
     }
 
     @Test
     fun emailTidakValidMenampilkanPesan() {
-        composeRule.setContent {
-            TransactionFlowTheme {
-                LoginScreen(
-                    navController = androidx.navigation.compose.rememberNavController(),
-                    onLoginSuccess = {},
-                )
-            }
-        }
+        setContent()
         composeRule.onNodeWithText("Email").performTextInput("budi@invalid")
         composeRule.onNodeWithText("Password").performTextInput("rahasia123")
         composeRule.onNodeWithText("Masuk").performClick()
@@ -60,17 +57,42 @@ class LoginScreenTest {
 
     @Test
     fun formValidMengaktifkanTombol() {
-        composeRule.setContent {
-            TransactionFlowTheme {
-                LoginScreen(
-                    navController = androidx.navigation.compose.rememberNavController(),
-                    onLoginSuccess = {},
-                )
-            }
-        }
+        setContent()
         composeRule.onNodeWithText("Email").performTextInput("budi@example.com")
         composeRule.onNodeWithText("Password").performTextInput("rahasia123")
         composeRule.waitForIdle()
         composeRule.onNodeWithText("Masuk").assertIsEnabled()
+    }
+
+    @Test
+    fun tombolTeleponDanTamuTersedia() {
+        setContent()
+        composeRule.onNodeWithText("Lanjutkan dengan Nomor Telepon").assertExists()
+        composeRule.onNodeWithText("Lanjutkan sebagai Tamu").assertExists()
+    }
+
+    @Test
+    fun tombolGoogleTersembunyiBilaBelumDikonfigurasi() {
+        // google-services.json pengujian tidak memuat default_web_client_id,
+        // sehingga tombol Google wajib tidak ditampilkan (bukan tombol palsu).
+        setContent()
+        composeRule.onNodeWithText("Lanjutkan dengan Google").assertDoesNotExist()
+    }
+
+    @Test
+    fun dialogTamuBatalTetapDiLogin() {
+        setContent()
+        composeRule.onNodeWithText("Lanjutkan sebagai Tamu").performClick()
+        composeRule.onNodeWithText("Lanjutkan sebagai Tamu?").assertExists()
+        composeRule.onNodeWithText("Batal").performClick()
+        composeRule.onNodeWithText("Lanjutkan sebagai Tamu?").assertDoesNotExist()
+    }
+
+    @Test
+    fun footerDanSubjudulSesuaiDesain() {
+        setContent()
+        composeRule.onNodeWithText("Selamat Datang").assertExists()
+        composeRule.onNodeWithText("Your Personal Finance Companion").assertExists()
+        composeRule.onNodeWithText("Transaction Flow · Personal Finance").assertExists()
     }
 }

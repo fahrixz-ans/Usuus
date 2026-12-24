@@ -17,8 +17,11 @@ import androidx.navigation.navArgument
 import androidx.navigation.navDeepLink
 import com.fantrative.transactionflow.MainViewModel
 import com.fantrative.transactionflow.domain.repository.AuthState
+import com.fantrative.transactionflow.ui.screens.auth.AuthCenterScreen
+import com.fantrative.transactionflow.ui.screens.auth.ConnectAccountScreen
 import com.fantrative.transactionflow.ui.screens.auth.ForgotPasswordScreen
 import com.fantrative.transactionflow.ui.screens.auth.LoginScreen
+import com.fantrative.transactionflow.ui.screens.auth.PhoneAuthScreen
 import com.fantrative.transactionflow.ui.screens.auth.RegisterScreen
 import com.fantrative.transactionflow.ui.screens.auth.SplashScreen
 import com.fantrative.transactionflow.ui.screens.auth.VerifyEmailScreen
@@ -87,6 +90,23 @@ fun AppNavHost(
         else -> Routes.LOGIN
     }
 
+    // Sesi berakhir di tengah aplikasi (akun dinonaktifkan / token hangus /
+    // logout dari layar lain) → kembali ke LOGIN dan bersihkan tumpukan
+    // agar halaman sensitif tidak bisa dibuka lewat tombol back.
+    val authRoutes = setOf(
+        Routes.SPLASH, Routes.ONBOARDING, Routes.LOGIN, Routes.REGISTER,
+        Routes.FORGOT_PASSWORD, Routes.VERIFY_EMAIL, Routes.PHONE_AUTH,
+    )
+    androidx.compose.runtime.LaunchedEffect(uiState.authState) {
+        if (uiState.authState is AuthState.NotAuthenticated &&
+            currentRoute != null && currentRoute !in authRoutes
+        ) {
+            navController.navigate(Routes.LOGIN) {
+                popUpTo(0) { inclusive = true }
+            }
+        }
+    }
+
     MainScaffold(
         navController = navController,
         showBottomBar = showBottomBar && authenticated,
@@ -134,6 +154,27 @@ fun AppNavHost(
                 }
                 composable(Routes.VERIFY_EMAIL) {
                     VerifyEmailScreen(navController = navController)
+                }
+                composable(
+                    route = Routes.PHONE_AUTH,
+                    arguments = listOf(
+                        navArgument(Routes.ARG_LINK_MODE) {
+                            type = NavType.BoolType
+                            defaultValue = false
+                        }
+                    ),
+                ) { entry ->
+                    PhoneAuthScreen(
+                        navController = navController,
+                        linkMode = entry.arguments?.getBoolean(Routes.ARG_LINK_MODE)
+                            ?: false,
+                    )
+                }
+                composable(Routes.CONNECT_ACCOUNT) {
+                    ConnectAccountScreen(navController = navController)
+                }
+                composable(Routes.AUTH_CENTER) {
+                    AuthCenterScreen(navController = navController)
                 }
 
                 // ---------------- Tab utama ----------------

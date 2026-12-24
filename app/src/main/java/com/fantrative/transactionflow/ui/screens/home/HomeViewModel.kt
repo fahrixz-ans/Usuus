@@ -15,6 +15,8 @@ import com.fantrative.transactionflow.domain.model.Budget
 import com.fantrative.transactionflow.domain.model.SavingsGoal
 import com.fantrative.transactionflow.domain.model.Transaction
 import com.fantrative.transactionflow.domain.repository.AccountRepository
+import com.fantrative.transactionflow.domain.repository.AuthRepository
+import com.fantrative.transactionflow.domain.repository.AuthState
 import com.fantrative.transactionflow.domain.repository.BillRepository
 import com.fantrative.transactionflow.domain.repository.BudgetRepository
 import com.fantrative.transactionflow.domain.repository.SavingsGoalRepository
@@ -32,6 +34,7 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -97,12 +100,18 @@ class HomeViewModel @Inject constructor(
     private val billRepository: BillRepository,
     private val settingsRepository: SettingsRepository,
     private val currentUser: CurrentUser,
+    private val authRepository: AuthRepository,
 ) : ViewModel() {
 
     private val uid = MutableStateFlow<String?>(null)
     private val _loading = MutableStateFlow(true)
     private val _error = MutableStateFlow<String?>(null)
     private val monthly = MutableStateFlow(MonthlySnapshot())
+
+    /** Sesi tamu aktif? Untuk banner MODE TAMU di beranda. */
+    val isGuest: StateFlow<Boolean> = authRepository.authState
+        .map { it is AuthState.Authenticated && it.isAnonymous }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), false)
 
     /** Penanda "data berubah" — memicu pemuatan ulang arus kas. */
     private val dataInvalidated = MutableSharedFlow<Unit>(

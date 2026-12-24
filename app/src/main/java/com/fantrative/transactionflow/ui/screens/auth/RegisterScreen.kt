@@ -1,43 +1,38 @@
 package com.fantrative.transactionflow.ui.screens.auth
 
-import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Email
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.filled.PhoneIphone
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.PasswordVisualTransformation
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavHostController
-import com.fantrative.transactionflow.core.InputValidator
-import com.fantrative.transactionflow.ui.components.PrimaryButton
-import com.fantrative.transactionflow.ui.components.TFCard
-import com.fantrative.transactionflow.ui.components.TFTextField
+import com.fantrative.transactionflow.core.AppResult
+import com.fantrative.transactionflow.navigation.Routes
 import kotlinx.coroutines.delay
 
 /**
- * Layar pendaftaran: nama lengkap, email, password + konfirmasi.
- * Setelah sukses, info "Akun dibuat!" tampil sebentar lalu pengguna
- * diarahkan ke layar verifikasi email lewat [onRegisterSuccess].
+ * Layar pendaftaran: nama, email, kata sandi + konfirmasi, indikator
+ * kekuatan kata sandi, dan metode alternatif (telepon & Google).
  */
 @Composable
 fun RegisterScreen(
@@ -46,125 +41,116 @@ fun RegisterScreen(
     viewModel: RegisterViewModel = hiltViewModel(),
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val themeMode by viewModel.themeMode.collectAsStateWithLifecycle()
 
     LaunchedEffect(Unit) {
         viewModel.successEvent.collect {
-            // Beri waktu membaca info sukses sebelum berpindah ke layar verifikasi.
-            delay(1500)
+            // Beri waktu pesan sukses terlihat sebelum pindah layar.
+            delay(1200)
             onRegisterSuccess()
         }
     }
 
-    val emailValid = InputValidator.isValidEmail(state.email)
-    val passwordValid = InputValidator.validatePassword(state.password) ==
-        InputValidator.PasswordValidation.Valid
-    val confirmValid = state.confirmPassword.isNotEmpty() &&
-        state.confirmPassword == state.password
-    val formValid = InputValidator.isValidName(state.name) &&
-        emailValid && passwordValid && confirmValid
+    val anyBusy = state.loading
+    val formFilled = state.name.isNotBlank() && state.email.isNotBlank() &&
+        state.password.isNotBlank() && state.confirmPassword.isNotBlank()
 
-    Scaffold(
-        containerColor = MaterialTheme.colorScheme.background,
-    ) { padding ->
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(padding)
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 24.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-        ) {
-            Spacer(Modifier.height(24.dp))
-            Text(
-                text = "Daftar",
-                style = MaterialTheme.typography.headlineSmall,
-                fontWeight = FontWeight.Bold,
-            )
-            Spacer(Modifier.height(8.dp))
-            Text(
-                text = "Buat akun agar data keuanganmu tersimpan aman di cloud.",
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                textAlign = TextAlign.Center,
-            )
-            Spacer(Modifier.height(16.dp))
-
-            TFCard(modifier = Modifier.fillMaxWidth()) {
-                TFTextField(
-                    label = "Nama Lengkap",
-                    value = state.name,
-                    onValueChange = viewModel::onNameChange,
-                    isError = state.name.isNotBlank() && !InputValidator.isValidName(state.name),
-                )
-                TFTextField(
-                    label = "Email",
-                    value = state.email,
-                    onValueChange = viewModel::onEmailChange,
-                    keyboardType = KeyboardType.Email,
-                    isError = state.email.isNotBlank() && !emailValid,
-                )
-                TFTextField(
-                    label = "Password",
-                    value = state.password,
-                    onValueChange = viewModel::onPasswordChange,
-                    keyboardType = KeyboardType.Password,
-                    visualTransformation = PasswordVisualTransformation(),
-                    supportingText = "Minimal 8 karakter dengan huruf dan angka",
-                    isError = state.password.isNotBlank() && !passwordValid,
-                )
-                TFTextField(
-                    label = "Konfirmasi Password",
-                    value = state.confirmPassword,
-                    onValueChange = viewModel::onConfirmPasswordChange,
-                    keyboardType = KeyboardType.Password,
-                    visualTransformation = PasswordVisualTransformation(),
-                    supportingText = if (state.confirmPassword.isNotBlank() && !confirmValid) {
-                        "Konfirmasi password belum sama"
-                    } else {
-                        null
-                    },
-                    isError = state.confirmPassword.isNotBlank() && !confirmValid,
-                )
-                if (state.error != null) {
-                    Text(
-                        text = state.error.orEmpty(),
-                        color = MaterialTheme.colorScheme.tertiary,
-                        style = MaterialTheme.typography.bodySmall,
+    AuthMonoTheme(themeMode = themeMode) {
+        AuthScreenScaffold {
+            // Tombol kembali ke login.
+            Row(modifier = Modifier.fillMaxWidth()) {
+                IconButton(onClick = { navController.popBackStack() }) {
+                    Icon(
+                        Icons.AutoMirrored.Filled.ArrowBack,
+                        contentDescription = "Kembali ke login",
                     )
-                }
-                if (state.successMessage != null) {
-                    Text(
-                        text = state.successMessage.orEmpty(),
-                        color = MaterialTheme.colorScheme.secondary,
-                        style = MaterialTheme.typography.bodyMedium,
-                    )
-                }
-                Box {
-                    PrimaryButton(
-                        text = "Daftar",
-                        onClick = viewModel::signUp,
-                        enabled = formValid && !state.loading,
-                    )
-                    if (state.loading) {
-                        CircularProgressIndicator(
-                            modifier = Modifier
-                                .align(Alignment.Center)
-                                .size(18.dp),
-                            strokeWidth = 2.dp,
-                            color = MaterialTheme.colorScheme.onPrimary,
-                        )
-                    }
                 }
             }
+            Spacer(Modifier.height(4.dp))
 
-            TextButton(onClick = { navController.popBackStack() }) {
+            AuthTitle(
+                title = "Buat Akun",
+                description = "Mulai perjalanan keuangan yang lebih teratur.",
+            )
+            Spacer(Modifier.height(20.dp))
+
+            AuthTextField(
+                label = "Nama Lengkap",
+                value = state.name,
+                onValueChange = viewModel::onNameChange,
+                leadingIcon = Icons.Filled.Person,
+                isError = state.nameError != null,
+                supportingText = state.nameError,
+            )
+            Spacer(Modifier.height(4.dp))
+            AuthTextField(
+                label = "Email",
+                value = state.email,
+                onValueChange = viewModel::onEmailChange,
+                leadingIcon = Icons.Filled.Email,
+                keyboardType = androidx.compose.ui.text.input.KeyboardType.Email,
+                isError = state.emailError != null,
+                supportingText = state.emailError,
+            )
+            Spacer(Modifier.height(4.dp))
+            AuthPasswordField(
+                label = "Kata Sandi",
+                value = state.password,
+                onValueChange = viewModel::onPasswordChange,
+                isError = state.passwordError != null,
+                supportingText = state.passwordError,
+            )
+            Spacer(Modifier.height(8.dp))
+            PasswordStrengthBar(password = state.password)
+            Spacer(Modifier.height(4.dp))
+            AuthPasswordField(
+                label = "Konfirmasi Kata Sandi",
+                value = state.confirmPassword,
+                onValueChange = viewModel::onConfirmPasswordChange,
+                isError = state.confirmError != null,
+                supportingText = state.confirmError,
+            )
+
+            AuthErrorText(message = state.error)
+            Spacer(Modifier.height(8.dp))
+
+            AuthPrimaryButton(
+                text = "Buat Akun",
+                onClick = viewModel::signUp,
+                enabled = formFilled && !anyBusy,
+                loading = state.loading,
+            )
+            AuthInfoText(message = state.successMessage)
+
+            Spacer(Modifier.height(16.dp))
+            AuthDivider(label = "atau daftar dengan")
+            Spacer(Modifier.height(12.dp))
+
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                AuthAlternativeButton(
+                    text = "Daftar dengan Nomor Telepon",
+                    onClick = { navController.navigate(Routes.phoneAuth()) },
+                    enabled = !anyBusy,
+                ) {
+                    Icon(Icons.Filled.PhoneIphone, contentDescription = null)
+                }
                 Text(
-                    text = "Sudah punya akun? Masuk",
-                    style = MaterialTheme.typography.bodyMedium,
+                    text = "Nomor telepon baru otomatis membuat akun baru; " +
+                        "nomor yang sudah terdaftar masuk ke akun yang sama.",
+                    style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
-            Spacer(Modifier.height(24.dp))
+
+            Spacer(Modifier.height(20.dp))
+            AuthBottomLink(
+                prompt = "Sudah punya akun?",
+                actionLabel = "Masuk",
+                onClick = { navController.popBackStack() },
+            )
+            Spacer(Modifier.height(12.dp))
+            AuthFooter()
+            Spacer(Modifier.height(12.dp))
         }
     }
 }

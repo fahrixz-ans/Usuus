@@ -74,6 +74,15 @@
     <string name="auth_error_network">Koneksi bermasalah. Periksa internet Anda dan coba lagi.</string>
     <string name="auth_error_cancelled">Login dibatalkan.</string>
     <string name="auth_error_google_failed">Login Google gagal. Silakan coba lagi.</string>
+    <string name="auth_error_invalid_phone">Nomor telepon tidak valid. Periksa kode negara dan nomor Anda.</string>
+    <string name="auth_error_invalid_code">Kode OTP salah. Periksa kembali kode SMS Anda.</string>
+    <string name="auth_error_session_expired">Kode OTP kedaluwarsa. Silakan minta kode baru.</string>
+    <string name="auth_error_credential_in_use">Email/nomor ini sudah dipakai akun lain. Silakan masuk dengan akun tersebut.</string>
+    <string name="auth_error_provider_already_linked">Metode ini sudah terhubung ke akun Anda.</string>
+    <string name="auth_error_no_such_provider">Metode login tersebut tidak terhubung.</string>
+    <string name="auth_error_reauth_required">Sesi perlu diverifikasi ulang. Keluar lalu masuk kembali, lalu coba lagi.</string>
+    <string name="auth_error_user_disabled">Akun Anda dinonaktifkan. Hubungi dukungan.</string>
+    <string name="auth_error_otp_send_failed">Gagal mengirim kode OTP. Periksa koneksi Anda dan coba lagi.</string>
     <string name="auth_error_unknown">Terjadi kesalahan. Silakan coba lagi.</string>
     <string name="error_firebase_not_configured">Firebase belum dikonfigurasi. Letakkan google-services.json asli Anda di folder app/ lalu build ulang. Panduan: FIREBASE_SETUP.md</string>
     <string name="error_no_internet">Tidak ada koneksi internet.</string>
