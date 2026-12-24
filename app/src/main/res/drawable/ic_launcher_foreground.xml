@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Latar depan ikon adaptif: dua panah arus transaksi (keluar-masuk). -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Panah keluar (kanan) -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M34,46 L58,46 A2,2 0 0 1 60,48 L60,50 L72,42 L60,34 L60,36 A2,2 0 0 0 58,38 L34,38 A2,2 0 0 0 32,40 L32,44 A2,2 0 0 0 34,46 Z" />
+    <!-- Panah masuk (kiri) -->
+    <path
+        android:fillColor="#C7D2FE"
+        android:pathData="M74,62 L50,62 A2,2 0 0 1 48,60 L48,58 L36,66 L48,74 L48,72 A2,2 0 0 0 50,70 L74,70 A2,2 0 0 0 76,68 L76,64 A2,2 0 0 0 74,62 Z" />
+</vector>

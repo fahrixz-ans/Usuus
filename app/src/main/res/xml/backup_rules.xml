@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Aturan backup otomatis Android: data sensitif (PIN hash, preferensi, cache,
+     lampiran) TIDAK ikut dicadangkan oleh sistem. Backup resmi aplikasi
+     memakai berkas terenkripsi sendiri (.tfbackup) di halaman Backup & Restore. -->
+<full-backup-content>
+    <exclude domain="sharedpref" path="." />
+    <exclude domain="file" path="datastore/" />
+    <exclude domain="file" path="attachments/" />
+    <exclude domain="database" path="." />
+</full-backup-content>

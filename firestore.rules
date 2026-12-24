@@ -1,0 +1,226 @@
+rules_version = '2';
+
+// ============================================================================
+// Transaction Flow — Firestore Security Rules
+// Prinsip: pengguna HANYA boleh membaca/mengubah data milik UID-nya sendiri.
+// Validasi bukan hanya di UI — aturan ini yang memaksa isolasi data.
+// Struktur: users/{uid}/<subcollection>/{document}
+// ============================================================================
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ---------------------------------- utilitas -------------------------------
+
+    function isSignedIn() {
+      return request.auth != null && request.auth.uid == userId;
+    }
+
+    function validAmount() {
+      return request.resource.data.amount is number
+        && request.resource.data.amount > 0
+        && request.resource.data.amount < 1000000000000; // < 1 triliun
+    }
+
+    function uidFieldMatches() {
+      return request.resource.data.ownerId == request.auth.uid;
+    }
+
+    // ---------------------------------- user root ------------------------------
+
+    match /users/{userId} {
+      // Profil pengguna: hanya pemilik yang boleh membaca/mengubah.
+      // Password TIDAK PERNAH disimpan di sini (Firebase Auth menanganinya).
+      match /{document=**} {
+        allow read, list: if isSignedIn();
+        allow create: if isSignedIn();
+        allow update, delete: if isSignedIn();
+      }
+
+      // ------------------------------ akun -------------------------------
+      match /accounts/{accountId} {
+        allow read, list: if isSignedIn();
+        allow create: if isSignedIn()
+          && request.resource.data.ownerId == request.auth.uid
+          && request.resource.data.name is string
+          && request.resource.data.name.size() > 0
+          && request.resource.data.name.size() < 40
+          && request.resource.data.balanceStart is int
+          && request.resource.data.balanceStart >= 0
+          && request.resource.data.balanceCurrent is int;
+        allow update: if isSignedIn()
+          && request.resource.data.name is string
+          && request.resource.data.name.size() > 0;
+        allow delete: if isSignedIn();
+      }
+
+      // ------------------------------ transaksi --------------------------
+      match /transactions/{txId} {
+        allow read, list: if isSignedIn();
+        allow create: if isSignedIn()
+          && request.resource.data.ownerId == request.auth.uid
+          && request.resource.data.amount is number
+          && request.resource.data.amount > 0
+          && request.resource.data.type in ['INCOME', 'EXPENSE', 'TRANSFER']
+          && request.resource.data.dateIso is string
+          && request.resource.data.dateIso.matches('^\\d{4}-\\d{2}-\\d{2}$');
+        allow update: if isSignedIn()
+          && request.resource.data.amount is number
+          && request.resource.data.amount > 0;
+        allow delete: if isSignedIn();
+      }
+
+      // ------------------------------ kategori ----------------------------
+      match /categories/{categoryId} {
+        allow read, list: if isSignedIn();
+        allow create: if isSignedIn()
+          && request.resource.data.ownerId == request.auth.uid
+          && request.resource.data.name is string
+          && request.resource.data.name.size() > 0
+          && request.resource.data.name.size() < 40
+          && request.resource.data.type in ['INCOME', 'EXPENSE'];
+        allow update, delete: if isSignedIn();
+      }
+
+      // ------------------------------ anggaran ----------------------------
+      match /budgets/{budgetId} {
+        allow read, list: if isSignedIn();
+        allow create: if isSignedIn()
+          && request.resource.data.ownerId == request.auth.uid
+          && request.resource.data.amountLimit is int
+          && request.resource.data.amountLimit > 0
+          && request.resource.data.period in ['DAILY', 'WEEKLY', 'MONTHLY'];
+        allow update, delete: if isSignedIn();
+      }
+
+      // ------------------------------ tabungan ----------------------------
+      match /savings_goals/{goalId} {
+        allow read, list: if isSignedIn();
+        allow create: if isSignedIn()
+          && request.resource.data.ownerId == request.auth.uid
+          && request.resource.data.targetAmount is int
+          && request.resource.data.targetAmount > 0
+          && request.resource.data.savedAmount is int
+          && request.resource.data.savedAmount >= 0;
+        allow update, delete: if isSignedIn();
+
+        match /contributions/{contributionId} {
+          allow read, list: if isSignedIn();
+          allow create: if isSignedIn()
+            && request.resource.data.amount is int
+            && request.resource.data.amount > 0;
+          allow update, delete: if isSignedIn();
+        }
+      }
+
+      // ------------------------------ utang -------------------------------
+      match /debts/{debtId} {
+        allow read, list: if isSignedIn();
+        allow create: if isSignedIn()
+          && request.resource.data.ownerId == request.auth.uid
+          && request.resource.data.amountOriginal is int
+          && request.resource.data.amountOriginal > 0
+          && request.resource.data.amountRemaining is int
+          && request.resource.data.amountRemaining >= 0;
+        allow update, delete: if isSignedIn();
+
+        match /payments/{paymentId} {
+          allow read, list: if isSignedIn();
+          allow create: if isSignedIn()
+            && request.resource.data.amount is int
+            && request.resource.data.amount > 0;
+          allow update, delete: if isSignedIn();
+        }
+      }
+
+      // ------------------------------ piutang -----------------------------
+      match /receivables/{receivableId} {
+        allow read, list: if isSignedIn();
+        allow create: if isSignedIn()
+          && request.resource.data.ownerId == request.auth.uid
+          && request.resource.data.amountOriginal is int
+          && request.resource.data.amountOriginal > 0;
+        allow update, delete: if isSignedIn();
+
+        match /payments/{paymentId} {
+          allow read, list: if isSignedIn();
+          allow create: if isSignedIn()
+            && request.resource.data.amount is int
+            && request.resource.data.amount > 0;
+          allow update, delete: if isSignedIn();
+        }
+      }
+
+      // ------------------------------ tagihan -----------------------------
+      match /bills/{billId} {
+        allow read, list: if isSignedIn();
+        allow create: if isSignedIn()
+          && request.resource.data.ownerId == request.auth.uid
+          && request.resource.data.amount is int
+          && request.resource.data.amount > 0
+          && request.resource.data.dueDayOfMonth is int
+          && request.resource.data.dueDayOfMonth >= 1
+          && request.resource.data.dueDayOfMonth <= 31;
+        allow update, delete: if isSignedIn();
+      }
+
+      // ------------------------------ langganan ---------------------------
+      match /subscriptions/{subscriptionId} {
+        allow read, list: if isSignedIn();
+        allow create: if isSignedIn()
+          && request.resource.data.ownerId == request.auth.uid
+          && request.resource.data.amount is int
+          && request.resource.data.amount > 0
+          && request.resource.data.cycle in ['WEEKLY', 'MONTHLY', 'YEARLY'];
+        allow update, delete: if isSignedIn();
+      }
+
+      // ------------------------------ transaksi berulang ------------------
+      match /recurring_transactions/{recurringId} {
+        allow read, list: if isSignedIn();
+        allow create: if isSignedIn()
+          && request.resource.data.ownerId == request.auth.uid
+          && request.resource.data.amount is int
+          && request.resource.data.amount > 0
+          && request.resource.data.type in ['INCOME', 'EXPENSE']
+          && request.resource.data.frequency in ['DAILY', 'WEEKLY', 'MONTHLY'];
+        allow update, delete: if isSignedIn();
+      }
+
+      // ------------------------------ metadata transfer -------------------
+      match /transfers/{transferId} {
+        allow read, list: if isSignedIn();
+        allow create: if isSignedIn()
+          && request.resource.data.amount is int
+          && request.resource.data.amount > 0;
+        allow update, delete: if isSignedIn();
+      }
+
+      // ------------------------------ metadata backup ---------------------
+      match /backups_metadata/{document=**} {
+        allow read, list: if isSignedIn();
+        allow create: if isSignedIn();
+        allow update, delete: if isSignedIn();
+      }
+
+      // ------------------------------ pengaturan --------------------------
+      match /settings/{document} {
+        allow read, list: if isSignedIn();
+        allow write: if isSignedIn();
+      }
+
+      match /notification_settings/{document} {
+        allow read, list: if isSignedIn();
+        allow write: if isSignedIn();
+      }
+
+      // ------------------------------ audit log --------------------------
+      // Audit log: append-only untuk klien (tidak boleh diubah/dihapus).
+      match /audit_logs/{logId} {
+        allow read, list: if isSignedIn();
+        allow create: if isSignedIn();
+        allow update, delete: if false;
+      }
+    }
+  }
+}

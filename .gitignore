@@ -1,0 +1,24 @@
+*.iml
+.gradle
+/local.properties
+/.idea
+.DS_Store
+/build
+/captures
+.externalNativeBuild
+.cxx
+.kotlin
+local.properties
+
+# JANGAN commit file konfigurasi Firebase asli bila repo bersifat publik.
+# Unduh sendiri dari Firebase Console (lihat FIREBASE_SETUP.md).
+app/google-services.json
+
+# File build.
+app/build/
+build/
+
+# File lokal sandbox / editor
+*.zip
+*.apk
+.env
