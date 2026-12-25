@@ -114,6 +114,9 @@ class BackupCodec @Inject constructor() {
                     reimbursementStatus = it.reimbursementStatus.name,
                     reimbursedAmount = it.reimbursedAmount, source = it.source.name,
                     createdAtEpochMillis = it.createdAt, updatedAtEpochMillis = it.updatedAt,
+                    externalId = it.externalId, referenceNumber = it.referenceNumber,
+                    currency = it.currency, importBatchId = it.importBatchId,
+                    sourceFile = it.sourceFile, providerName = it.providerName,
                 )
             },
             budgets = budgets.map {

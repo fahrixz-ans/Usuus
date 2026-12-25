@@ -89,6 +89,13 @@ data class TransactionDto(
     val source: String = "MANUAL",
     val createdAtEpochMillis: Long = 0L,
     val updatedAtEpochMillis: Long = 0L,
+    // Metadata hasil impor e-statement (kompatibel mundur: default kosong).
+    val externalId: String = "",
+    val referenceNumber: String = "",
+    val currency: String = "IDR",
+    val importBatchId: String = "",
+    val sourceFile: String = "",
+    val providerName: String = "",
 )
 
 @Serializable

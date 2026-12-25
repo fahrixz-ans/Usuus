@@ -1,6 +1,8 @@
 package com.fantrative.transactionflow.ui.components
 
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.PressInteraction
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -21,6 +23,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TimePicker
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -35,7 +38,20 @@ import java.time.LocalDate
 import java.time.LocalTime
 import java.time.ZoneId
 
-/** Kolom tanggal (klik untuk membuka DatePicker). */
+/**
+ * Kolom tanggal (klik untuk membuka DatePicker).
+ *
+ * PENTING — pola sentuh yang andal: `Modifier.clickable` biasa pada
+ * OutlinedTextField readOnly sering TIDAK merespons di banyak perangkat
+ * karena gesture internal field teks mengonsumsi tap lebih dulu. Solusi:
+ * interactionSource yang SAMA dipakai oleh field dan clickable, ditambah
+ * pemantauan PressInteraction.Release, sehingga dialog pemilih DIJAMIN
+ * terbuka saat kolom disentuh.
+ *
+ * Semua tanggal dapat dipilih: lampau, hari ini, hingga mendatang
+ * (tanggal transaksi adalah data yang ditentukan pengguna, bukan waktu
+ * pembuatan data).
+ */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun DatePickerField(
@@ -45,14 +61,24 @@ fun DatePickerField(
     modifier: Modifier = Modifier,
 ) {
     var showPicker by remember { mutableStateOf(false) }
+    val interactionSource = remember { MutableInteractionSource() }
+    LaunchedEffect(interactionSource) {
+        interactionSource.interactions.collect { interaction ->
+            if (interaction is PressInteraction.Release) showPicker = true
+        }
+    }
     OutlinedTextField(
         value = DateUtils.formatForDisplay(value),
         onValueChange = {},
         label = { Text(label) },
         modifier = modifier
             .fillMaxWidth()
-            .clickable { showPicker = true },
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null,
+            ) { showPicker = true },
         readOnly = true,
+        interactionSource = interactionSource,
         shape = MaterialTheme.shapes.medium,
         leadingIcon = { Icon(Icons.Filled.CalendarMonth, contentDescription = null) },
         colors = OutlinedTextFieldDefaults.colors(
@@ -100,7 +126,10 @@ fun DatePickerField(
     }
 }
 
-/** Kolom waktu (klik untuk membuka TimePicker). */
+/**
+ * Kolom waktu (klik untuk membuka TimePicker) — memakai pola sentuh yang sama
+ * dengan [DatePickerField] agar selalu responsif.
+ */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun TimePickerField(
@@ -110,14 +139,24 @@ fun TimePickerField(
     modifier: Modifier = Modifier,
 ) {
     var showPicker by remember { mutableStateOf(false) }
+    val interactionSource = remember { MutableInteractionSource() }
+    LaunchedEffect(interactionSource) {
+        interactionSource.interactions.collect { interaction ->
+            if (interaction is PressInteraction.Release) showPicker = true
+        }
+    }
     OutlinedTextField(
         value = DateUtils.formatTime(value),
         onValueChange = {},
         label = { Text(label) },
         modifier = modifier
             .fillMaxWidth()
-            .clickable { showPicker = true },
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null,
+            ) { showPicker = true },
         readOnly = true,
+        interactionSource = interactionSource,
         shape = MaterialTheme.shapes.medium,
         leadingIcon = { Icon(Icons.Filled.Schedule, contentDescription = null) },
         colors = OutlinedTextFieldDefaults.colors(

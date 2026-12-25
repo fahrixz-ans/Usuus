@@ -142,6 +142,12 @@ object EntityMappers {
             source = source.name,
             createdAt = createdAt,
             updatedAt = updatedAt,
+            externalId = externalId,
+            referenceNumber = referenceNumber,
+            currency = currency,
+            importBatchId = importBatchId,
+            sourceFile = sourceFile,
+            providerName = providerName,
             syncStatus = syncStatus,
             deleted = deleted,
         )
@@ -171,6 +177,12 @@ object EntityMappers {
         source = enumOr(source, EntrySource.MANUAL),
         createdAt = createdAt,
         updatedAt = updatedAt,
+        externalId = externalId,
+        referenceNumber = referenceNumber,
+        currency = currency,
+        importBatchId = importBatchId,
+        sourceFile = sourceFile,
+        providerName = providerName,
     )
 
     // ---------------- Transfer metadata ----------------

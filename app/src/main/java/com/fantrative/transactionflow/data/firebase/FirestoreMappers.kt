@@ -140,6 +140,13 @@ object FirestoreMappers {
         put("source", tx.source.name)
         put("createdAt", tx.createdAt)
         put("updatedAt", tx.updatedAt)
+        // Metadata hasil impor e-statement (null-safe saat unduh).
+        put("externalId", tx.externalId.ifBlank { null })
+        put("referenceNumber", tx.referenceNumber.ifBlank { null })
+        put("currency", tx.currency)
+        put("importBatchId", tx.importBatchId.ifBlank { null })
+        put("sourceFile", tx.sourceFile.ifBlank { null })
+        put("providerName", tx.providerName.ifBlank { null })
         put("syncedAt", FieldValue.serverTimestamp())
     }
 
@@ -179,6 +186,12 @@ object FirestoreMappers {
             ?: EntrySource.MANUAL,
         createdAt = instant("createdAt"),
         updatedAt = instant("updatedAt"),
+        externalId = optStr("externalId").orEmpty(),
+        referenceNumber = optStr("referenceNumber").orEmpty(),
+        currency = optStr("currency") ?: "IDR",
+        importBatchId = optStr("importBatchId").orEmpty(),
+        sourceFile = optStr("sourceFile").orEmpty(),
+        providerName = optStr("providerName").orEmpty(),
     )
 
     // ---------- Category ----------

@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
@@ -70,11 +71,13 @@ import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavHostController
 import coil.compose.AsyncImage
+import com.fantrative.transactionflow.core.AmountInput
 import com.fantrative.transactionflow.core.CurrencyUtils
 import com.fantrative.transactionflow.core.DateUtils
 import com.fantrative.transactionflow.domain.model.Category
 import com.fantrative.transactionflow.domain.model.TransactionType
 import com.fantrative.transactionflow.ocr.OcrDraft
+import com.fantrative.transactionflow.ui.components.AmountField
 import com.fantrative.transactionflow.ui.components.CategoryChip
 import com.fantrative.transactionflow.ui.components.ConfirmDialog
 import com.fantrative.transactionflow.ui.components.DatePickerField
@@ -211,7 +214,9 @@ fun AddTransactionScreen(
         LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(padding),
+                .padding(padding)
+                // imePadding: kolom tetap tergulir & terlihat saat keyboard terbuka.
+                .imePadding(),
             contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
@@ -237,17 +242,17 @@ fun AddTransactionScreen(
             }
 
             // ------------------------------------------------------------ nominal
+            // Input manual SELALU bisa dipakai: state field lokal, saring digit,
+            // pemisah ribuan langsung tampil, tanpa nilai negatif/desimal.
             item {
-                TFTextField(
-                    label = "Nominal (Rp)",
+                AmountField(
                     value = state.amountText,
                     onValueChange = viewModel::onAmountChange,
-                    keyboardType = KeyboardType.Number,
                     isError = parsedAmount == null && state.amountText.isNotBlank(),
                     supportingText = when {
                         parsedAmount != null -> CurrencyUtils.formatRupiah(parsedAmount)
-                        state.amountText.isNotBlank() -> "Nominal belum valid."
-                        else -> null
+                        state.amountText.isNotBlank() -> "Nominal belum valid — harus angka lebih dari 0."
+                        else -> "Ketik nominal dengan keyboard angka."
                     },
                 )
             }
@@ -340,15 +345,20 @@ fun AddTransactionScreen(
 
             // --------------------------------------------------------------- nama
             item {
+                val isIncome = state.type == TransactionType.INCOME
                 TFTextField(
-                    label = "Nama Sumber/Tujuan",
+                    label = if (isIncome) "Sumber Pemasukan *" else "Tujuan Pengeluaran *",
                     value = state.name,
                     onValueChange = viewModel::onNameChange,
-                    supportingText = if (state.type == TransactionType.EXPENSE) {
-                        "Contoh: Kantin, Toko Buku"
-                    } else {
-                        "Contoh: Kantor, Klien"
+                    supportingText = when {
+                        state.name.isBlank() -> if (isIncome) {
+                            "Wajib diisi, contoh: Kantor, Klien"
+                        } else {
+                            "Wajib diisi, contoh: Kantin, Toko Buku"
+                        }
+                        else -> null
                     },
+                    isError = state.name.isBlank() && state.nameTouched,
                 )
             }
 
@@ -756,7 +766,7 @@ private fun SplitDialog(
                 TFTextField(
                     label = "Nominal Bagian (Rp)",
                     value = amountText,
-                    onValueChange = { amountText = it },
+                    onValueChange = { amountText = AmountInput.filter(it) },
                     keyboardType = KeyboardType.Number,
                     isError = parsed == null && amountText.isNotBlank(),
                     supportingText = when {
@@ -783,17 +793,22 @@ private fun SplitDialog(
     )
 }
 
-/** Dialog konfirmasi hasil OCR: merchant, kandidat nominal, dan tanggal. */
+/** Dialog konfirmasi hasil OCR: merchant, kandidat nominal, tanggal, + ketik manual. */
 @Composable
 private fun OcrDraftDialog(
     draft: OcrDraft,
     onApply: (Long) -> Unit,
     onDismiss: () -> Unit,
 ) {
-    // Nominal terpilih (lokal): default total, bisa diganti dari kandidat.
+    // Nominal terpilih (lokal): default total, bisa diganti dari kandidat ATAU DIKETIK MANUAL.
     var selectedOcrAmount by remember(draft) {
         mutableStateOf(draft.total ?: draft.candidateAmounts.firstOrNull() ?: 0L)
     }
+    // Field ketik manual (digit murni) — selalu tersedia sebagai fallback bila
+    // kandidat OCR salah atau tidak ada.
+    var manualAmountText by remember(draft) { mutableStateOf("") }
+    val manualAmount = AmountInput.parse(manualAmountText)
+    val effectiveAmount = manualAmount ?: selectedOcrAmount
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -825,17 +840,37 @@ private fun OcrDraftDialog(
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         items(draft.candidateAmounts) { amount ->
                             FilterChip(
-                                selected = amount == selectedOcrAmount,
-                                onClick = { selectedOcrAmount = amount },
+                                selected = amount == selectedOcrAmount && manualAmount == null,
+                                onClick = {
+                                    selectedOcrAmount = amount
+                                    manualAmountText = ""
+                                },
                                 label = { Text(CurrencyUtils.formatRupiah(amount)) },
                             )
                         }
                     }
                 }
+                // ---- Fallback ketik manual: WAJIB ada agar pengguna selalu bisa
+                // menentukan nominal sendiri walau OCR gagal mendeteksi.
+                TFTextField(
+                    label = "Ketik nominal manual (Rp)",
+                    value = manualAmountText,
+                    onValueChange = { manualAmountText = AmountInput.filter(it) },
+                    keyboardType = KeyboardType.Number,
+                    isError = manualAmountText.isNotBlank() && manualAmount == null,
+                    supportingText = when {
+                        manualAmount != null -> "Dipakai: ${CurrencyUtils.formatRupiah(manualAmount)}"
+                        manualAmountText.isNotBlank() -> "Nominal belum valid."
+                        else -> "Kosongkan bila memakai nominal pilihan di atas."
+                    },
+                )
             }
         },
         confirmButton = {
-            TextButton(onClick = { onApply(selectedOcrAmount) }) { Text("Gunakan Data Ini") }
+            TextButton(
+                onClick = { onApply(effectiveAmount) },
+                enabled = effectiveAmount > 0L,
+            ) { Text("Gunakan Data Ini") }
         },
         dismissButton = {
             TextButton(onClick = onDismiss) { Text("Batal") }

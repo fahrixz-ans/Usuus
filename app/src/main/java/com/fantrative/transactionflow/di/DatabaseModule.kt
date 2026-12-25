@@ -37,6 +37,7 @@ object DatabaseModule {
         Room.databaseBuilder(context, TransactionFlowDatabase::class.java, "transaction_flow.db")
             // Tanpa fallbackToDestructiveMigration: perubahan skema di masa depan
             // wajib menyertakan Migration eksplisit agar data tidak hilang.
+            .addMigrations(TransactionFlowDatabase.MIGRATION_1_2)
             .build()
 
     @Provides fun provideAccountDao(db: TransactionFlowDatabase): AccountDao = db.accountDao()

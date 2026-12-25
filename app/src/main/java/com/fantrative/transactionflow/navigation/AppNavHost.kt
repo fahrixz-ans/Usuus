@@ -52,6 +52,7 @@ import com.fantrative.transactionflow.ui.screens.sync.SyncInfoScreen
 import com.fantrative.transactionflow.ui.screens.transaction.AddTransactionScreen
 import com.fantrative.transactionflow.ui.screens.transaction.TransactionDetailScreen
 import com.fantrative.transactionflow.ui.screens.transaction.TransferScreen
+import com.fantrative.transactionflow.ui.screens.importstatement.ImportStatementScreen
 
 /** Rute yang menampilkan bottom bar (tab utama). */
 private val tabRoutes = setOf(Routes.HOME, Routes.REPORTS, Routes.HISTORY, Routes.MORE)
@@ -402,6 +403,9 @@ fun AppNavHost(
                 }
                 composable(Routes.PROFILE) {
                     ProfileScreen(navController = navController)
+                }
+                composable(Routes.IMPORT_STATEMENT) {
+                    ImportStatementScreen(navController = navController)
                 }
             }
 

@@ -34,6 +34,7 @@ import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavHostController
 import com.fantrative.transactionflow.core.CurrencyUtils
+import com.fantrative.transactionflow.ui.components.AmountField
 import com.fantrative.transactionflow.ui.components.DatePickerField
 import com.fantrative.transactionflow.ui.components.PrimaryButton
 import com.fantrative.transactionflow.ui.components.TFTextField
@@ -152,16 +153,14 @@ fun TransferScreen(navController: NavHostController) {
                 },
             )
 
-            TFTextField(
-                label = "Nominal (Rp)",
+            AmountField(
                 value = state.amountText,
                 onValueChange = viewModel::onAmountChange,
-                keyboardType = KeyboardType.Number,
                 isError = parsedAmount == null && state.amountText.isNotBlank(),
                 supportingText = when {
                     parsedAmount != null -> CurrencyUtils.formatRupiah(parsedAmount)
-                    state.amountText.isNotBlank() -> "Nominal belum valid."
-                    else -> null
+                    state.amountText.isNotBlank() -> "Nominal belum valid — harus angka lebih dari 0."
+                    else -> "Ketik nominal dengan keyboard angka."
                 },
             )
 

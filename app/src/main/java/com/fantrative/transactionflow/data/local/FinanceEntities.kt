@@ -53,6 +53,8 @@ data class CategoryEntity(
         Index(value = ["categoryId", "dateIso"]),
         Index(value = ["transferId"]),
         Index(value = ["syncStatus"]),
+        Index(value = ["externalId"]),
+        Index(value = ["importBatchId"]),
     ],
 )
 data class TransactionEntity(
@@ -81,6 +83,13 @@ data class TransactionEntity(
     val source: String = "MANUAL",
     val createdAt: Long = 0L,
     val updatedAt: Long = 0L,
+    // ---- Metadata hasil impor e-statement (addendum persyaratan E) ----
+    val externalId: String = "",
+    val referenceNumber: String = "",
+    val currency: String = "IDR",
+    val importBatchId: String = "",
+    val sourceFile: String = "",
+    val providerName: String = "",
     val syncStatus: String = SyncStatus.PENDING,
     val deleted: Boolean = false,
 )

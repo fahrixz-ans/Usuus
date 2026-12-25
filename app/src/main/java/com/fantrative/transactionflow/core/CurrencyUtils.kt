@@ -6,6 +6,12 @@ package com.fantrative.transactionflow.core
  */
 object CurrencyUtils {
 
+    /**
+     * Batas nominal wajar: setengah dari Long.MAX_VALUE agar operasi penjumlahan
+     * aritmetika saldo tidak pernah meluap (overflow).
+     */
+    const val MAX_SANE_AMOUNT: Long = Long.MAX_VALUE / 2
+
     /** 12500 -> "Rp12.500" ; -12500 -> "-Rp12.500" */
     fun formatRupiah(amount: Long): String {
         val sign = if (amount < 0) "-" else ""
@@ -40,10 +46,10 @@ object CurrencyUtils {
         return if (s.endsWith(".0")) s.dropLast(2) else s.replace('.', ',')
     }
 
-    /** "12.500" / "12500" / "Rp 12.500" -> 12500. Null bila tidak valid/kosong. */
+    /** "12.500" / "12500" / "Rp 12.500" -> 12500. Null bila tidak valid/kosong/nol. */
     fun parseAmount(input: String): Long? {
         val cleaned = input.filter { it.isDigit() }
         if (cleaned.isEmpty()) return null
-        return cleaned.toLongOrNull()?.takeIf { it in 1..Long.MAX_VALUE / 2 }
+        return cleaned.toLongOrNull()?.takeIf { it in 1..MAX_SANE_AMOUNT }
     }
 }

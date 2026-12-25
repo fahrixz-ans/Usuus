@@ -17,6 +17,9 @@ aman, responsif, dengan sistem pencatatan transaksi lengkap.
 | Fitur | Status |
 | --- | --- |
 | Tanpa login — aplikasi langsung bisa dipakai (offline-first) | ✅ |
+| Input nominal manual dengan keyboard numerik (pemisah ribuan langsung tampil, tanpa nilai negatif, anti-overflow) | ✅ |
+| Form pemasukan/pengeluaran: nominal, sumber/tujuan (wajib), akun, kategori, tanggal & waktu bebas diubah (lampau/hari ini/mendatang), catatan, lampiran opsional | ✅ |
+| **Impor E-Statement universal** (CSV, XLSX, PDF digital, PDF hasil scan & foto dokumen via OCR) — deteksi format otomatis, parser modular per penyedia, pratinjau + konfirmasi, deteksi duplikat berlapis | ✅ |
 | Halaman: Onboarding, Beranda (+indikator status sinkronisasi), Tambah/Edit Transaksi, Detail Transaksi, Riwayat (+filter & pencarian), Laporan, Kalender, Manajemen Akun, Anggaran, Target Tabungan, Utang & Piutang, Tagihan, Langganan, Transfer, Backup/Restore, Keamanan, Pengaturan Notifikasi, Pengaturan Aplikasi, Profil, Informasi Sinkronisasi | ✅ |
 | Navigasi bawah 5 bagian: Beranda • Laporan • TAMBAH • Riwayat • Lainnya | ✅ |
 | Dua akun default (Saldo & Cash, saldo awal Rp0) + akun kustom | ✅ |
@@ -93,6 +96,21 @@ app/src/main/java/com/fantrative/transactionflow/
     ├── theme/ components/ charts/   design system + wrapper MPAndroidChart
     └── screens/     24 layar per domain fitur
 ```
+
+## Impor E-Statement
+
+Fitur impor riwayat transaksi dari berbagai bank & e-wallet (menu **Lainnya → Impor E-Statement**):
+
+- **Format didukung**: CSV, XLSX (Excel), PDF digital (lapisan teks), PDF hasil scan & foto dokumen (OCR on-device via ML Kit).
+- **Deteksi otomatis**: ekstensi, MIME, ukuran (maks 20 MB, dapat dikonfigurasi), magic bytes, struktur; penyedia (bank/e-wallet) hanya ditampilkan sebagai *dugaan* — tidak ada klaim dukungan resmi sebelum teruji dengan dokumen nyata.
+- **Parser modular**: `StatementParserRegistry` + parser CSV/Excel/PDF/OCR; penyedia baru cukup mendaftarkan adapter tanpa mengubah sistem. Format kolom tak dikenal → **pemetaan kolom manual**.
+- **Normalisasi nominal** anti perubahan nilai: format `1.250.000` (id), `1,250,000` (en), desimal `1.250.000,89` / `1,250,000.89`, tanda `-1.234` / `(1.234)` / `1.234-` semuanya dipetakan ke nilai Rupiah yang sama & benar.
+- **Arah debit/kredit tidak pernah terbalik**: kolom Debit/Kredit terpisah, kolom jenis mutasi (CR/DB), atau nominal bertanda — semua ditentukan dengan benar.
+- **Deteksi duplikat berlapis** (ID eksternal → nomor referensi → tanggal+nominal+akun → +deskripsi mirip → tanggal+nominal saja) dengan statistik *ditemukan / baru / duplikat / perlu dicek / gagal*; duplikat & baris ragu otomatis TIDAK dicentang — keputusan tetap di tangan pengguna.
+- **Pratinjau wajib**: hasil ekstraksi tidak pernah langsung masuk database — pengguna bisa mengubah nominal, jenis, kategori, tanggal per baris, menghapus baris, melihat duplikat & baris gagal, baru kemudian menekan *Impor Sekarang*.
+- **Offline-first penuh**: impor tersimpan dulu ke Room + antrean sinkronisasi Firestore (WorkManager) — bekerja saat offline, tersinkron saat online.
+- **Privasi**: seluruh pemrosesan LOKAL di perangkat (tanpa unggah ke pihak ketiga), tanpa permintaan kredensial bank, berkas sementara dihapus setelah proses, isi e-statement tidak pernah masuk log aplikasi.
+- **Kejujuran batasan**: PDF terenkripsi/rusak ditolak dengan pesan jelas; tidak semua PDF bisa dibaca otomatis; hasil OCR yang buruk ditandai *perlu dicek* — tidak disembunyikan.
 
 ## Keputusan teknis penting
 

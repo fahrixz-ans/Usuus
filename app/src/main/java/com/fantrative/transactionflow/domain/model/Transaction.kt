@@ -10,8 +10,8 @@ enum class TransferDirection { OUT, IN }
 
 enum class ReimbursementStatus { NONE, PENDING, PARTIAL, REIMBURSED }
 
-/** Sumber input transaksi. */
-enum class EntrySource { MANUAL, VOICE, OCR, RECURRING, TEMPLATE, SMART_RULE, ADJUSTMENT }
+/** Sumber input transaksi. IMPORT = hasil impor e-statement. */
+enum class EntrySource { MANUAL, VOICE, OCR, RECURRING, TEMPLATE, SMART_RULE, ADJUSTMENT, IMPORT }
 
 /** Bagian pembagian pengeluaran (split). Jumlah seluruh bagian = nominal transaksi. */
 data class SplitPart(
@@ -59,6 +59,19 @@ data class Transaction(
     val source: EntrySource = EntrySource.MANUAL,
     val createdAt: Long = 0L,
     val updatedAt: Long = 0L,
+    // ---- Metadata khusus hasil impor e-statement (addendum persyaratan E) ----
+    /** ID transaksi dari penyedia keuangan bila tersedia (untuk dedup antar-impor). */
+    val externalId: String = "",
+    /** Nomor referensi/kwitansi dari penyedia bila tersedia. */
+    val referenceNumber: String = "",
+    /** Mata uang asal dokumen (informasi; nominal tetap disimpan sebagai Rupiah). */
+    val currency: String = "IDR",
+    /** ID batch impor (satu file = satu batch). */
+    val importBatchId: String = "",
+    /** Nama berkas sumber (tanpa isi dokumen). */
+    val sourceFile: String = "",
+    /** Dugaan penyedia (bank/e-wallet) — hanya label, bukan dukungan resmi. */
+    val providerName: String = "",
 ) {
     val isTransfer: Boolean get() = type == TransactionType.TRANSFER
 }

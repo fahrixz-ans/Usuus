@@ -78,6 +78,7 @@ private fun EntrySource.label(): String = when (this) {
     EntrySource.TEMPLATE -> "Template"
     EntrySource.SMART_RULE -> "Aturan pintar"
     EntrySource.ADJUSTMENT -> "Penyesuaian"
+    EntrySource.IMPORT -> "Impor e-statement"
 }
 
 /**

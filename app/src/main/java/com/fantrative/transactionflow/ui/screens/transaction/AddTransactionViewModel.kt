@@ -54,6 +54,7 @@ data class AddTransactionUiState(
     val selectedCategoryId: String = "",
     val selectedCategoryName: String = "",
     val name: String = "",
+    val nameTouched: Boolean = false,
     val selectedAccountId: String = "",
     val selectedAccountName: String = "",
     val date: LocalDate = DateUtils.today(),
@@ -249,7 +250,7 @@ class AddTransactionViewModel @Inject constructor(
     }
 
     fun onNameChange(value: String) {
-        _state.update { it.copy(name = value) }
+        _state.update { it.copy(name = value, nameTouched = true) }
         refreshSmartRuleSuggestion()
     }
 
@@ -471,7 +472,25 @@ class AddTransactionViewModel @Inject constructor(
 
         val amount = CurrencyUtils.parseAmount(s.amountText)
         if (amount == null || amount <= 0L) {
-            _state.update { it.copy(error = "Nominal harus lebih dari 0") }
+            _state.update { it.copy(error = "Nominal wajib diisi dengan angka lebih dari 0") }
+            return
+        }
+        // Sumber pemasukan / tujuan pengeluaran WAJIB diisi (syarat addendum A).
+        if (s.name.isBlank()) {
+            _state.update {
+                it.copy(
+                    error = if (s.type == TransactionType.INCOME) {
+                        "Isi sumber pemasukan terlebih dahulu"
+                    } else {
+                        "Isi tujuan pengeluaran terlebih dahulu"
+                    },
+                    nameTouched = true,
+                )
+            }
+            return
+        }
+        if (s.name.length > 100) {
+            _state.update { it.copy(error = "Nama sumber/tujuan maksimal 100 karakter") }
             return
         }
         if (s.selectedAccountId.isBlank()) {

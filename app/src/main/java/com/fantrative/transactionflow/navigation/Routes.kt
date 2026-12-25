@@ -56,6 +56,7 @@ object Routes {
     const val NOTIFICATION_SETTINGS = "notification_settings"
     const val SETTINGS = "settings"
     const val PROFILE = "profile"
+    const val IMPORT_STATEMENT = "import_statement"
 
     // Helper argumen opsional
     const val ARG_EDIT_ID = "editId"

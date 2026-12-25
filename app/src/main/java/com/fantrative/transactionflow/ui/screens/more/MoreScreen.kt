@@ -21,6 +21,7 @@ import androidx.compose.material.icons.filled.Backup
 import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.Category
 import androidx.compose.material.icons.filled.ChevronRight
+import androidx.compose.material.icons.filled.FileDownload
 import androidx.compose.material.icons.filled.Handshake
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.Person
@@ -66,6 +67,7 @@ private val moreMenuItems = listOf(
     MoreMenuItem("Tagihan", Icons.Filled.ReceiptLong, Routes.BILLS),
     MoreMenuItem("Langganan", Icons.Filled.Subscriptions, Routes.SUBSCRIPTIONS),
     MoreMenuItem("Transaksi Berulang", Icons.Filled.Repeat, Routes.RECURRING),
+    MoreMenuItem("Impor E-Statement", Icons.Filled.FileDownload, Routes.IMPORT_STATEMENT),
     MoreMenuItem("Kategori", Icons.Filled.Category, Routes.CATEGORIES),
     MoreMenuItem("Backup & Restore", Icons.Filled.Backup, Routes.BACKUP),
     MoreMenuItem("Keamanan", Icons.Filled.Security, Routes.SECURITY),

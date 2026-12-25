@@ -507,6 +507,8 @@ class BackupManager @Inject constructor(
         splits = splits.map { SplitPartColumn(it.categoryId, it.categoryName, it.amount) },
         reimbursementStatus = reimbursementStatus, reimbursedAmount = reimbursedAmount,
         source = source, createdAt = createdAtEpochMillis, updatedAt = updatedAtEpochMillis,
+        externalId = externalId, referenceNumber = referenceNumber, currency = currency,
+        importBatchId = importBatchId, sourceFile = sourceFile, providerName = providerName,
         syncStatus = SyncStatus.PENDING, deleted = false,
     )
 
