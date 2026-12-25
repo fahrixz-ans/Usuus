@@ -10,15 +10,17 @@
 .kotlin
 local.properties
 
-# JANGAN commit file konfigurasi Firebase asli bila repo bersifat publik.
-# Unduh sendiri dari Firebase Console (lihat FIREBASE_SETUP.md).
-app/google-services.json
-
 # File build.
 app/build/
 build/
 
-# File lokal sandbox / editor
+# Artefak biner — APK & zip didistribusikan di luar git (lihat GitHub Releases/artifact CI).
 *.zip
 *.apk
+
+# File lokal sandbox / editor.
 .env
+
+# Catatan: app/google-services.json SENGAJA di-commit — itu konfigurasi klien
+# (identik dengan yang ikut di dalam APK), bukan kredensial rahasia, dan
+# diperlukan agar CI GitHub Actions membangun aplikasi lengkap.

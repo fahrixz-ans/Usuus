@@ -8,6 +8,7 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.fantrative.transactionflow.data.firebase.FirebaseProvider
 import com.fantrative.transactionflow.data.firebase.FirestorePaths
+import com.fantrative.transactionflow.data.sync.SyncPrefs
 import com.fantrative.transactionflow.domain.model.AppSettings
 import com.fantrative.transactionflow.domain.model.NotificationSettings
 import com.fantrative.transactionflow.domain.model.SmartRule
@@ -33,6 +34,7 @@ private val Context.tfDataStore by preferencesDataStore(name = "tf_settings")
 class SettingsRepositoryImpl @Inject constructor(
     @ApplicationContext private val context: Context,
     private val firebase: FirebaseProvider,
+    private val syncPrefs: SyncPrefs,
 ) : SettingsRepository {
 
     private val json = Json { ignoreUnknownKeys = true }
@@ -146,7 +148,7 @@ class SettingsRepositoryImpl @Inject constructor(
             p[Keys.ONBOARDING_DONE] = next.onboardingDone
             p[Keys.EXPORT_SEPARATOR] = next.useThousandSeparatorExport
         }
-        mirrorToCloud()
+        syncPrefs.markSettingsDirty()
     }
 
     override suspend fun updateNotificationSettings(
@@ -193,7 +195,7 @@ class SettingsRepositoryImpl @Inject constructor(
             p[Keys.N_VIBRATION] = next.vibrationEnabled
             p[Keys.N_LOCK_PRIVACY] = next.hideAmountOnLockScreen
         }
-        mirrorToCloud()
+        syncPrefs.markSettingsDirty()
     }
 
     override suspend fun setOnboardingDone() {
@@ -206,14 +208,16 @@ class SettingsRepositoryImpl @Inject constructor(
                 ListSerializer(SmartRule.serializer()), rules
             )
         }
-        mirrorToCloud()
+        syncPrefs.markSettingsDirty()
     }
 
     // ------------------------------------------------------------- cloud
 
-    /** Cerminan pengaturan ke Firestore (PIN/biometrik sengaja TIDAK ikut). */
-    private suspend fun mirrorToCloud() {
-        val uid = firebase.auth?.currentUser?.uid ?: return
+    /**
+     * Pengaturan kini offline-first: perubahan hanya ditandai "dirty" di
+     * DataStore; unggah cerminan dilakukan sync engine saat online.
+     */
+    override suspend fun pushCloudSettingsNow(uid: String) {
         val db = firebase.db ?: return
         runCatching {
             val app = settings.first()

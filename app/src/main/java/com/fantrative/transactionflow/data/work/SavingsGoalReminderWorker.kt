@@ -7,7 +7,7 @@ import androidx.work.WorkerParameters
 import com.fantrative.transactionflow.R
 import com.fantrative.transactionflow.core.CurrencyUtils
 import com.fantrative.transactionflow.core.DateUtils
-import com.fantrative.transactionflow.data.firebase.FirebaseProvider
+import com.fantrative.transactionflow.data.sync.SyncIdentity
 import com.fantrative.transactionflow.data.notifications.DeepLinks
 import com.fantrative.transactionflow.data.notifications.NotificationHelper
 import com.fantrative.transactionflow.domain.engine.SavingsProgressCalculator
@@ -24,14 +24,14 @@ import kotlinx.coroutines.flow.first
 class SavingsGoalReminderWorker @AssistedInject constructor(
     @Assisted appContext: Context,
     @Assisted params: WorkerParameters,
-    private val firebaseProvider: FirebaseProvider,
+    private val identity: SyncIdentity,
     private val savingsGoalRepository: SavingsGoalRepository,
     private val settingsRepository: SettingsRepository,
     private val notificationHelper: NotificationHelper,
 ) : CoroutineWorker(appContext, params) {
 
     override suspend fun doWork(): Result {
-        val uid = firebaseProvider.auth?.currentUser?.uid ?: return Result.success()
+        val uid = identity.uid
         val today = DateUtils.today()
         val settings = settingsRepository.notificationSettings.first()
         val goals = savingsGoalRepository.getGoals(uid).dataOrNull().orEmpty()

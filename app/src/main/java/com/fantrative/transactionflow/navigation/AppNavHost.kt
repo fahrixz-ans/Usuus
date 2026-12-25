@@ -15,16 +15,11 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import androidx.navigation.navDeepLink
+import com.fantrative.transactionflow.MainUiState
 import com.fantrative.transactionflow.MainViewModel
-import com.fantrative.transactionflow.domain.repository.AuthState
-import com.fantrative.transactionflow.ui.screens.auth.AuthCenterScreen
-import com.fantrative.transactionflow.ui.screens.auth.ConnectAccountScreen
-import com.fantrative.transactionflow.ui.screens.auth.ForgotPasswordScreen
-import com.fantrative.transactionflow.ui.screens.auth.LoginScreen
-import com.fantrative.transactionflow.ui.screens.auth.PhoneAuthScreen
-import com.fantrative.transactionflow.ui.screens.auth.RegisterScreen
-import com.fantrative.transactionflow.ui.screens.auth.SplashScreen
-import com.fantrative.transactionflow.ui.screens.auth.VerifyEmailScreen
+import com.fantrative.transactionflow.ui.screens.accounts.AccountEditScreen
+import com.fantrative.transactionflow.ui.screens.accounts.AccountsScreen
+import com.fantrative.transactionflow.ui.screens.backup.BackupScreen
 import com.fantrative.transactionflow.ui.screens.bills.BillEditScreen
 import com.fantrative.transactionflow.ui.screens.bills.BillsScreen
 import com.fantrative.transactionflow.ui.screens.budget.BudgetEditScreen
@@ -40,31 +35,32 @@ import com.fantrative.transactionflow.ui.screens.history.HistoryScreen
 import com.fantrative.transactionflow.ui.screens.home.HomeScreen
 import com.fantrative.transactionflow.ui.screens.more.MoreScreen
 import com.fantrative.transactionflow.ui.screens.onboarding.OnboardingScreen
+import com.fantrative.transactionflow.ui.screens.profile.ProfileScreen
 import com.fantrative.transactionflow.ui.screens.recurring.RecurringEditScreen
 import com.fantrative.transactionflow.ui.screens.recurring.RecurringScreen
 import com.fantrative.transactionflow.ui.screens.reports.ReportsScreen
 import com.fantrative.transactionflow.ui.screens.savings.SavingsDetailScreen
 import com.fantrative.transactionflow.ui.screens.savings.SavingsEditScreen
 import com.fantrative.transactionflow.ui.screens.savings.SavingsScreen
+import com.fantrative.transactionflow.ui.screens.security.LockScreen
 import com.fantrative.transactionflow.ui.screens.security.SecurityScreen
 import com.fantrative.transactionflow.ui.screens.settings.NotificationSettingsScreen
 import com.fantrative.transactionflow.ui.screens.settings.SettingsScreen
-import com.fantrative.transactionflow.ui.screens.setup.FirebaseSetupScreen
+import com.fantrative.transactionflow.ui.screens.subscriptions.SubscriptionEditScreen
+import com.fantrative.transactionflow.ui.screens.subscriptions.SubscriptionsScreen
+import com.fantrative.transactionflow.ui.screens.sync.SyncInfoScreen
 import com.fantrative.transactionflow.ui.screens.transaction.AddTransactionScreen
 import com.fantrative.transactionflow.ui.screens.transaction.TransactionDetailScreen
 import com.fantrative.transactionflow.ui.screens.transaction.TransferScreen
-import com.fantrative.transactionflow.ui.screens.accounts.AccountEditScreen
-import com.fantrative.transactionflow.ui.screens.accounts.AccountsScreen
-import com.fantrative.transactionflow.ui.screens.backup.BackupScreen
-import com.fantrative.transactionflow.ui.screens.profile.ProfileScreen
-import com.fantrative.transactionflow.ui.screens.security.LockScreen
-import com.fantrative.transactionflow.ui.screens.subscriptions.SubscriptionEditScreen
-import com.fantrative.transactionflow.ui.screens.subscriptions.SubscriptionsScreen
-import com.fantrative.transactionflow.MainUiState
 
 /** Rute yang menampilkan bottom bar (tab utama). */
 private val tabRoutes = setOf(Routes.HOME, Routes.REPORTS, Routes.HISTORY, Routes.MORE)
 
+/**
+ * Graf navigasi TANPA AUTENTIKASI: aplikasi dibuka langsung ke Dashboard.
+ * Onboarding hanya tampil sekali (flag lokal), tidak ada halaman login,
+ * tidak ada popup autentikasi, tidak ada gerbang jaringan.
+ */
 @Composable
 fun AppNavHost(
     uiState: MainUiState,
@@ -72,44 +68,20 @@ fun AppNavHost(
     onUnlocked: () -> Unit,
     onUnlockFailed: (String) -> Unit,
 ) {
-    // 1. Firebase belum dikonfigurasi: tampilkan petunjuk, bukan crash.
-    if (!uiState.firebaseConfigured) {
-        FirebaseSetupScreen()
-        return
-    }
-
     val navController: NavHostController = rememberNavController()
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = backStackEntry?.destination?.route
     val showBottomBar = currentRoute in tabRoutes
 
-    val authenticated = uiState.authState is AuthState.Authenticated
-    val startDestination = when {
-        authenticated -> Routes.HOME
-        !uiState.settings.onboardingDone -> Routes.SPLASH
-        else -> Routes.LOGIN
-    }
-
-    // Sesi berakhir di tengah aplikasi (akun dinonaktifkan / token hangus /
-    // logout dari layar lain) → kembali ke LOGIN dan bersihkan tumpukan
-    // agar halaman sensitif tidak bisa dibuka lewat tombol back.
-    val authRoutes = setOf(
-        Routes.SPLASH, Routes.ONBOARDING, Routes.LOGIN, Routes.REGISTER,
-        Routes.FORGOT_PASSWORD, Routes.VERIFY_EMAIL, Routes.PHONE_AUTH,
-    )
-    androidx.compose.runtime.LaunchedEffect(uiState.authState) {
-        if (uiState.authState is AuthState.NotAuthenticated &&
-            currentRoute != null && currentRoute !in authRoutes
-        ) {
-            navController.navigate(Routes.LOGIN) {
-                popUpTo(0) { inclusive = true }
-            }
-        }
+    val startDestination = if (!uiState.settings.onboardingDone) {
+        Routes.ONBOARDING
+    } else {
+        Routes.HOME
     }
 
     MainScaffold(
         navController = navController,
-        showBottomBar = showBottomBar && authenticated,
+        showBottomBar = showBottomBar,
     ) { padding ->
         Box(modifier = Modifier.fillMaxSize()) {
             NavHost(
@@ -117,64 +89,16 @@ fun AppNavHost(
                 startDestination = startDestination,
                 modifier = Modifier.padding(padding),
             ) {
-                // ---------------- Auth & pengantar ----------------
-                composable(Routes.SPLASH) {
-                    SplashScreen(navController = navController, mainViewModel = mainViewModel)
-                }
+                // ---------------- Pengantar (sekali) ----------------
                 composable(Routes.ONBOARDING) {
                     OnboardingScreen(
                         onDone = {
                             mainViewModel.setOnboardingDone()
-                            navController.navigate(Routes.LOGIN) {
-                                popUpTo(Routes.SPLASH) { inclusive = true }
-                            }
-                        },
-                    )
-                }
-                composable(Routes.LOGIN) {
-                    LoginScreen(
-                        navController = navController,
-                        onLoginSuccess = {
                             navController.navigate(Routes.HOME) {
-                                popUpTo(Routes.LOGIN) { inclusive = true }
+                                popUpTo(Routes.ONBOARDING) { inclusive = true }
                             }
                         },
                     )
-                }
-                composable(Routes.REGISTER) {
-                    RegisterScreen(
-                        navController = navController,
-                        onRegisterSuccess = {
-                            navController.navigate(Routes.VERIFY_EMAIL) { launchSingleTop = true }
-                        },
-                    )
-                }
-                composable(Routes.FORGOT_PASSWORD) {
-                    ForgotPasswordScreen(navController = navController)
-                }
-                composable(Routes.VERIFY_EMAIL) {
-                    VerifyEmailScreen(navController = navController)
-                }
-                composable(
-                    route = Routes.PHONE_AUTH,
-                    arguments = listOf(
-                        navArgument(Routes.ARG_LINK_MODE) {
-                            type = NavType.BoolType
-                            defaultValue = false
-                        }
-                    ),
-                ) { entry ->
-                    PhoneAuthScreen(
-                        navController = navController,
-                        linkMode = entry.arguments?.getBoolean(Routes.ARG_LINK_MODE)
-                            ?: false,
-                    )
-                }
-                composable(Routes.CONNECT_ACCOUNT) {
-                    ConnectAccountScreen(navController = navController)
-                }
-                composable(Routes.AUTH_CENTER) {
-                    AuthCenterScreen(navController = navController)
                 }
 
                 // ---------------- Tab utama ----------------
@@ -199,15 +123,12 @@ fun AppNavHost(
                 composable(
                     Routes.MORE,
                 ) {
-                    MoreScreen(
-                        navController = navController,
-                        onSignOut = {
-                            mainViewModel.signOut()
-                            navController.navigate(Routes.LOGIN) {
-                                popUpTo(0) { inclusive = true }
-                            }
-                        },
-                    )
+                    MoreScreen(navController = navController)
+                }
+
+                // ---------------- Informasi sinkronisasi ----------------
+                composable(Routes.SYNC_INFO) {
+                    SyncInfoScreen(navController = navController)
                 }
 
                 // ---------------- Transaksi ----------------
@@ -485,7 +406,7 @@ fun AppNavHost(
             }
 
             // Layar kunci (overlay) bila PIN/biometrik aktif dan terkunci.
-            val needLock = uiState.locked && authenticated &&
+            val needLock = uiState.locked &&
                 (uiState.settings.pinEnabled || uiState.settings.biometricEnabled)
             if (needLock) {
                 LockScreen(

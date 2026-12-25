@@ -1,12 +1,34 @@
 package com.fantrative.transactionflow.data.backup
 
 import android.content.Context
+import androidx.room.withTransaction
 import com.fantrative.transactionflow.R
 import com.fantrative.transactionflow.core.AppResult
+import com.fantrative.transactionflow.core.appResult
 import com.fantrative.transactionflow.data.firebase.FirebaseProvider
 import com.fantrative.transactionflow.data.firebase.FirestorePaths
+import com.fantrative.transactionflow.data.local.AccountEntity
+import com.fantrative.transactionflow.data.local.BillEntity
+import com.fantrative.transactionflow.data.local.BudgetEntity
+import com.fantrative.transactionflow.data.local.CategoryEntity
+import com.fantrative.transactionflow.data.local.DebtEntity
+import com.fantrative.transactionflow.data.local.DebtPaymentEntity
+import com.fantrative.transactionflow.data.local.OutboxEntity
+import com.fantrative.transactionflow.data.local.ReceivableEntity
+import com.fantrative.transactionflow.data.local.ReceivablePaymentEntity
+import com.fantrative.transactionflow.data.local.RecurringTransactionEntity
+import com.fantrative.transactionflow.data.local.SavingsContributionEntity
+import com.fantrative.transactionflow.data.local.SavingsGoalEntity
+import com.fantrative.transactionflow.data.local.SplitPartColumn
+import com.fantrative.transactionflow.data.local.SubscriptionEntity
+import com.fantrative.transactionflow.data.local.SyncEntityTypes
+import com.fantrative.transactionflow.data.local.SyncOps
+import com.fantrative.transactionflow.data.local.SyncStatus
+import com.fantrative.transactionflow.data.local.TransactionEntity
+import com.fantrative.transactionflow.data.local.TransactionFlowDatabase
 import com.fantrative.transactionflow.data.notifications.DeepLinks
 import com.fantrative.transactionflow.data.notifications.NotificationHelper
+import com.fantrative.transactionflow.data.sync.SyncScheduler
 import com.fantrative.transactionflow.domain.model.AuditEvent
 import com.fantrative.transactionflow.domain.model.NotificationType
 import com.fantrative.transactionflow.domain.repository.AccountRepository
@@ -25,26 +47,26 @@ import com.fantrative.transactionflow.domain.repository.UserRepository
 import com.fantrative.transactionflow.security.CryptoManager
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.tasks.await
-import java.io.ByteArrayOutputStream
 import java.io.File
 import java.time.LocalDate
 import javax.inject.Inject
 import javax.inject.Singleton
 
 /**
- * Manajer backup & restore:
- * - Backup: seluruh data pengguna -> JSON (dengan checksum SHA-256)
- *   -> AES-256-GCM dengan passphrase -> berkas .tfbackup.
- * - Restore: dekripsi -> verifikasi integritas -> pemeriksaan relasi
- *   -> pratinjau untuk pengguna -> konfirmasi -> tulis ke Firestore.
- * - Mode restore: GABUNGKAN (lewati ID yang sudah ada, anti duplikat)
- *   atau GANTI (hapus koleksi lama lalu tulis ulang).
+ * Manajer backup & restore (offline-first):
+ * - Backup membaca dari Room (bekerja penuh tanpa internet) → JSON + checksum
+ *   SHA-256 → AES-256-GCM dengan passphrase → berkas .tfbackup.
+ * - Restore menulis ke Room + antrean outbox; cloud menyusul saat online.
+ * - Mode restore: GABUNGKAN (lewati ID yang sudah ada) atau GANTI (hapus
+ *   data tersinkron yang tidak ada di backup; perubahan lokal yang belum
+ *   tersinkron tetap dipertahankan demi keamanan data).
  */
 @Singleton
 class BackupManager @Inject constructor(
     @ApplicationContext private val context: Context,
     private val firebaseProvider: FirebaseProvider,
+    private val db: TransactionFlowDatabase,
+    private val syncScheduler: SyncScheduler,
     private val userRepository: UserRepository,
     private val accountRepository: AccountRepository,
     private val categoryRepository: CategoryRepository,
@@ -65,7 +87,7 @@ class BackupManager @Inject constructor(
 
     /** Buat backup terenkripsi, kembalikan path berkas lokal. */
     suspend fun createBackup(uid: String, passphrase: CharArray): AppResult<File> {
-        val result = com.fantrative.transactionflow.core.appResult("Backup gagal.") {
+        val result = appResult("Backup gagal.") {
             val profile = userRepository.getProfile(uid).dataOrNull()
             val accounts = accountRepository.getAccounts(uid).dataOrNull().orEmpty()
             val categories = categoryRepository.getCategories(uid).dataOrNull().orEmpty()
@@ -76,29 +98,28 @@ class BackupManager @Inject constructor(
             val subscriptions = subscriptionRepository.getSubscriptions(uid).dataOrNull().orEmpty()
             val recurring = recurringRepository.getRecurring(uid).dataOrNull().orEmpty()
             val goals = savingsGoalRepository.getGoals(uid).dataOrNull().orEmpty()
+
             // Transaksi diambil per rentang tahun (aman untuk data besar).
             val transactions = mutableListOf<com.fantrative.transactionflow.domain.model.Transaction>()
             val today = LocalDate.now()
             var year = today.year
-            var fetched = 0
             var emptyYears = 0
             while (emptyYears < 2) {
                 val from = LocalDate.of(year, 1, 1)
                 val to = LocalDate.of(year, 12, 31)
                 val batch = transactionRepository
                     .getTransactionsBetween(uid, from, to).dataOrNull().orEmpty()
-                if (batch.isEmpty()) emptyYears++ else {
+                if (batch.isEmpty()) emptyYears++
+                else {
                     emptyYears = 0
                     transactions += batch
-                    fetched += batch.size
                 }
                 year--
                 if (year < 2015) break
             }
-            // Kontribusi semua target.
+
             val contributions = goals.flatMap { goal ->
-                val snapshot = savingsGoalRepository.observeContributions(uid, goal.id).first()
-                snapshot
+                savingsGoalRepository.observeContributions(uid, goal.id).first()
             }
 
             val built = codec.buildPayload(
@@ -128,21 +149,24 @@ class BackupManager @Inject constructor(
             val file = File(dir, "tf-backup-${System.currentTimeMillis()}.tfbackup")
             file.writeBytes(encrypted)
 
-            // Metadata + audit + notifikasi.
+            // Metadata cloud: opsional (best-effort) — backup tetap sukses
+            // walaupun sedang offline / cloud belum dikonfigurasi.
             runCatching {
-                val db = firebaseProvider.requireDb()
-                db.document(FirestorePaths.backupsMetadata(uid)).collection("entries")
-                    .document()
-                    .set(
-                        mapOf(
-                            "fileName" to file.name,
-                            "createdAt" to com.google.firebase.firestore.FieldValue.serverTimestamp(),
-                            "itemCount" to built.itemCount,
-                            "sizeBytes" to file.length(),
-                            "encrypted" to true,
-                            "checksum" to crypto.sha256Hex(encrypted),
+                val cloud = firebaseProvider.db
+                if (cloud != null) {
+                    cloud.document(FirestorePaths.backupsMetadata(uid)).collection("entries")
+                        .document()
+                        .set(
+                            mapOf(
+                                "fileName" to file.name,
+                                "createdAt" to com.google.firebase.firestore.FieldValue.serverTimestamp(),
+                                "itemCount" to built.itemCount,
+                                "sizeBytes" to file.length(),
+                                "encrypted" to true,
+                                "checksum" to crypto.sha256Hex(encrypted),
+                            ),
                         )
-                    )
+                }
             }
             auditLogRepository.log(uid, AuditEvent.BACKUP_CREATED, "Backup dibuat (${transactions.size} transaksi).")
             notifyBackup(true, "")
@@ -205,8 +229,9 @@ class BackupManager @Inject constructor(
     }
 
     /**
-     * Terapkan restore. HARUS dipanggil setelah konfirmasi pengguna.
-     * @param mode MERGE: lewati ID yang sudah ada; REPLACE: ganti seluruh koleksi.
+     * Terapkan restore ke Room. HARUS dipanggil setelah konfirmasi pengguna.
+     * @param mode MERGE: lewati ID yang sudah ada; REPLACE: data tersinkron
+     * yang tidak ada di backup dihapus (perubahan lokal tertahan tetap aman).
      */
     suspend fun applyRestore(
         uid: String,
@@ -224,258 +249,348 @@ class BackupManager @Inject constructor(
             ?: return AppResult.Failure((dtoResult as AppResult.Failure).message)
         val issues = codec.verifyRelations(dto)
         if (issues.isNotEmpty()) {
-            return AppResult.Failure(
-                "Ada masalah relasi data pada backup: ${issues.first()}"
-            )
+            return AppResult.Failure("Ada masalah relasi data pada backup: ${issues.first()}")
         }
 
-        return com.fantrative.transactionflow.core.appResult("Restore gagal ditulis.") {
-            val db = firebaseProvider.requireDb()
+        return appResult("Restore gagal ditulis.") {
             var written = 0
+            val timestamp = System.currentTimeMillis()
+            val outbox = db.outboxDao()
 
-            fun nextBatch() = db.batch()
-            var batch = nextBatch()
-            var ops = 0
+            fun queue(type: String, id: String, op: String = SyncOps.UPSERT) =
+                OutboxEntity(entityType = type, entityId = id, op = op, enqueuedAt = timestamp)
 
-            suspend fun commitIfLarge() {
-                if (ops >= 400) {
-                    batch.commit().await()
-                    ops = 0
-                    batch = nextBatch()
-                }
-            }
+            db.withTransaction {
+                val replace = mode == RestoreMode.REPLACE
 
-            suspend fun writeCollection(
-                collectionPath: String,
-                items: List<Pair<String, Map<String, Any?>>>,
-                replace: Boolean,
-            ) {
+                // --- REPLACE: tandai hapus data tersinkron yang tidak ada di backup.
                 if (replace) {
-                    db.collection(collectionPath).get().await()
-                        .documents.forEach { doc -> batch.delete(doc.reference); ops++ }
+                    fun List<String>.notInBackup(ids: Set<String>) = filter { it !in ids }
+                    val accIds = dto.accounts.map { it.id }.toSet()
+                    accountDaoSynced().notInBackup(accIds).forEach {
+                        softDelete(SyncEntityTypes.ACCOUNT, it, timestamp)
+                    }
+                    val catIds = dto.categories.map { it.id }.toSet()
+                    categoryDaoSynced().notInBackup(catIds).forEach {
+                        softDelete(SyncEntityTypes.CATEGORY, it, timestamp)
+                    }
+                    val txIds = dto.transactions.map { it.id }.toSet()
+                    transactionDaoSynced().notInBackup(txIds).forEach {
+                        softDelete(SyncEntityTypes.TRANSACTION, it, timestamp)
+                    }
+                    val budgetIds = dto.budgets.map { it.id }.toSet()
+                    budgetDaoSynced().notInBackup(budgetIds).forEach {
+                        softDelete(SyncEntityTypes.BUDGET, it, timestamp)
+                    }
+                    val goalIds = dto.savingsGoals.map { it.id }.toSet()
+                    goalDaoSynced().notInBackup(goalIds).forEach {
+                        softDelete(SyncEntityTypes.SAVINGS_GOAL, it, timestamp)
+                    }
+                    val contributionIds = dto.savingsContributions.map { it.id }.toSet()
+                    contributionDaoSynced().notInBackup(contributionIds).forEach {
+                        softDelete(SyncEntityTypes.SAVINGS_CONTRIBUTION, it, timestamp)
+                    }
+                    val debtIds = dto.debts.map { it.id }.toSet()
+                    debtDaoSynced().notInBackup(debtIds).forEach {
+                        softDelete(SyncEntityTypes.DEBT, it, timestamp)
+                    }
+                    val debtPaymentIds = dto.debtPayments.map { it.id }.toSet()
+                    debtPaymentDaoSynced().notInBackup(debtPaymentIds).forEach {
+                        softDelete(SyncEntityTypes.DEBT_PAYMENT, it, timestamp)
+                    }
+                    val receivableIds = dto.receivables.map { it.id }.toSet()
+                    receivableDaoSynced().notInBackup(receivableIds).forEach {
+                        softDelete(SyncEntityTypes.RECEIVABLE, it, timestamp)
+                    }
+                    val receivablePaymentIds = dto.receivablePayments.map { it.id }.toSet()
+                    receivablePaymentDaoSynced().notInBackup(receivablePaymentIds).forEach {
+                        softDelete(SyncEntityTypes.RECEIVABLE_PAYMENT, it, timestamp)
+                    }
+                    val billIds = dto.bills.map { it.id }.toSet()
+                    billDaoSynced().notInBackup(billIds).forEach {
+                        softDelete(SyncEntityTypes.BILL, it, timestamp)
+                    }
+                    val subIds = dto.subscriptions.map { it.id }.toSet()
+                    subscriptionDaoSynced().notInBackup(subIds).forEach {
+                        softDelete(SyncEntityTypes.SUBSCRIPTION, it, timestamp)
+                    }
+                    val recurringIds = dto.recurringTransactions.map { it.id }.toSet()
+                    recurringDaoSynced().notInBackup(recurringIds).forEach {
+                        softDelete(SyncEntityTypes.RECURRING, it, timestamp)
+                    }
                 }
-                val existingIds = if (!replace) {
-                    db.collection(collectionPath).get().await().documents.map { it.id }.toSet()
-                } else emptySet()
-                for ((id, data) in items) {
-                    if (!replace && id in existingIds) continue
-                    batch.set(db.document("$collectionPath/$id"), data)
-                    ops++
-                    written++
-                    commitIfLarge()
-                }
-            }
 
-            writeCollection(
-                FirestorePaths.accounts(uid),
-                dto.accounts.map {
-                    it.id to mapOf(
-                        "ownerId" to uid, "name" to it.name, "type" to it.type,
-                        "balanceStart" to it.balanceStart, "balanceCurrent" to it.balanceCurrent,
-                        "isActive" to it.isActive,
-                        "lowBalanceThreshold" to it.lowBalanceThreshold,
-                        "createdAt" to it.createdAtEpochMillis,
-                        "updatedAt" to it.updatedAtEpochMillis,
-                    )
-                },
-                mode == RestoreMode.REPLACE,
-            )
-            writeCollection(
-                FirestorePaths.categories(uid),
-                dto.categories.map {
-                    it.id to mapOf(
-                        "ownerId" to uid, "name" to it.name, "type" to it.type,
-                        "iconKey" to it.iconKey, "colorHex" to it.colorHex,
-                        "isDefault" to it.isDefault, "isActive" to it.isActive,
-                        "createdAt" to it.createdAtEpochMillis,
-                    )
-                },
-                mode == RestoreMode.REPLACE,
-            )
-            writeCollection(
-                FirestorePaths.transactions(uid),
-                dto.transactions.map {
-                    it.id to mapOf<String, Any?>(
-                        "ownerId" to uid, "type" to it.type, "direction" to it.direction,
-                        "amount" to it.amount, "categoryId" to it.categoryId,
-                        "categoryName" to it.categoryName, "name" to it.name,
-                        "accountId" to it.accountId, "accountName" to it.accountName,
-                        "counterAccountId" to it.counterAccountId,
-                        "counterAccountName" to it.counterAccountName,
-                        "transferId" to it.transferId, "dateIso" to it.dateIso,
-                        "timeMinutes" to it.timeMinutes,
-                        "dateEpoch" to 0L,
-                        "note" to it.note, "tags" to it.tags, "attachments" to it.attachments,
-                        "splits" to it.splits.map { s ->
-                            mapOf(
-                                "categoryId" to s.categoryId,
-                                "categoryName" to s.categoryName,
-                                "amount" to s.amount,
-                            )
-                        },
-                        "reimbursementStatus" to it.reimbursementStatus,
-                        "reimbursedAmount" to it.reimbursedAmount,
-                        "source" to it.source,
-                        "createdAt" to it.createdAtEpochMillis,
-                        "updatedAt" to it.updatedAtEpochMillis,
-                    )
-                },
-                mode == RestoreMode.REPLACE,
-            )
-            writeCollection(
-                FirestorePaths.budgets(uid),
-                dto.budgets.map {
-                    it.id to mapOf<String, Any?>(
-                        "ownerId" to uid, "name" to it.name, "period" to it.period,
-                        "amountLimit" to it.amountLimit, "categoryId" to it.categoryId,
-                        "categoryName" to it.categoryName, "isActive" to it.isActive,
-                        "lastAlertPeriodKey" to it.lastAlertPeriodKey,
-                        "lastAlertLevel" to it.lastAlertLevel,
-                        "createdAt" to it.createdAtEpochMillis,
-                        "updatedAt" to it.updatedAtEpochMillis,
-                    )
-                },
-                mode == RestoreMode.REPLACE,
-            )
-            writeCollection(
-                FirestorePaths.savingsGoals(uid),
-                dto.savingsGoals.map {
-                    it.id to mapOf<String, Any?>(
-                        "ownerId" to uid, "name" to it.name, "targetAmount" to it.targetAmount,
-                        "savedAmount" to it.savedAmount, "targetDateIso" to it.targetDateIso,
-                        "reminder" to it.reminder, "customDay" to it.customDay,
-                        "isActive" to it.isActive,
-                        "createdAt" to it.createdAtEpochMillis,
-                        "updatedAt" to it.updatedAtEpochMillis,
-                    )
-                },
-                mode == RestoreMode.REPLACE,
-            )
-            dto.savingsContributions.forEach { c ->
-                batch.set(
-                    db.document(
-                        FirestorePaths.savingsContributions(uid, c.goalId) + "/" + c.id
-                    ),
-                    mapOf(
-                        "goalId" to c.goalId, "amount" to c.amount, "dateIso" to c.dateIso,
-                        "note" to c.note, "linkedTransactionId" to c.linkedTransactionId,
-                        "createdAt" to c.createdAtEpochMillis,
-                    )
-                )
-                written++
-                ops++
-                commitIfLarge()
+                // --- Tulis setiap koleksi (MERGE: lewati ID yang sudah ada).
+                for (item in dto.accounts) {
+                    if (mode == RestoreMode.MERGE && db.accountDao().getByIdRaw(item.id) != null) continue
+                    db.accountDao().upsert(item.toEntity(uid))
+                    outbox.enqueue(queue(SyncEntityTypes.ACCOUNT, item.id))
+                    written++
+                }
+                for (item in dto.categories) {
+                    if (mode == RestoreMode.MERGE && db.categoryDao().getByIdRaw(item.id) != null) continue
+                    db.categoryDao().upsert(item.toEntity(uid))
+                    outbox.enqueue(queue(SyncEntityTypes.CATEGORY, item.id))
+                    written++
+                }
+                for (item in dto.transactions) {
+                    if (mode == RestoreMode.MERGE && db.transactionDao().getByIdRaw(item.id) != null) continue
+                    db.transactionDao().upsert(item.toEntity(uid))
+                    outbox.enqueue(queue(SyncEntityTypes.TRANSACTION, item.id))
+                    written++
+                }
+                for (item in dto.budgets) {
+                    if (mode == RestoreMode.MERGE && db.budgetDao().getByIdRaw(item.id) != null) continue
+                    db.budgetDao().upsert(item.toEntity(uid))
+                    outbox.enqueue(queue(SyncEntityTypes.BUDGET, item.id))
+                    written++
+                }
+                for (item in dto.savingsGoals) {
+                    if (mode == RestoreMode.MERGE && db.savingsGoalDao().getByIdRaw(item.id) != null) continue
+                    db.savingsGoalDao().upsert(item.toEntity(uid))
+                    outbox.enqueue(queue(SyncEntityTypes.SAVINGS_GOAL, item.id))
+                    written++
+                }
+                for (item in dto.savingsContributions) {
+                    if (mode == RestoreMode.MERGE && db.savingsContributionDao().getByIdRaw(item.id) != null) continue
+                    db.savingsContributionDao().upsert(item.toEntity(uid))
+                    outbox.enqueue(queue(SyncEntityTypes.SAVINGS_CONTRIBUTION, item.id))
+                    written++
+                }
+                for (item in dto.debts) {
+                    if (mode == RestoreMode.MERGE && db.debtDao().getByIdRaw(item.id) != null) continue
+                    db.debtDao().upsert(item.toEntity(uid))
+                    outbox.enqueue(queue(SyncEntityTypes.DEBT, item.id))
+                    written++
+                }
+                for (item in dto.debtPayments) {
+                    if (mode == RestoreMode.MERGE && db.debtPaymentDao().getByIdRaw(item.id) != null) continue
+                    db.debtPaymentDao().upsert(item.toEntity(uid))
+                    outbox.enqueue(queue(SyncEntityTypes.DEBT_PAYMENT, item.id))
+                    written++
+                }
+                for (item in dto.receivables) {
+                    if (mode == RestoreMode.MERGE && db.receivableDao().getByIdRaw(item.id) != null) continue
+                    db.receivableDao().upsert(item.toEntity(uid))
+                    outbox.enqueue(queue(SyncEntityTypes.RECEIVABLE, item.id))
+                    written++
+                }
+                for (item in dto.receivablePayments) {
+                    if (mode == RestoreMode.MERGE && db.receivablePaymentDao().getByIdRaw(item.id) != null) continue
+                    db.receivablePaymentDao().upsert(item.toEntity(uid))
+                    outbox.enqueue(queue(SyncEntityTypes.RECEIVABLE_PAYMENT, item.id))
+                    written++
+                }
+                for (item in dto.bills) {
+                    if (mode == RestoreMode.MERGE && db.billDao().getByIdRaw(item.id) != null) continue
+                    db.billDao().upsert(item.toEntity(uid))
+                    outbox.enqueue(queue(SyncEntityTypes.BILL, item.id))
+                    written++
+                }
+                for (item in dto.subscriptions) {
+                    if (mode == RestoreMode.MERGE && db.subscriptionDao().getByIdRaw(item.id) != null) continue
+                    db.subscriptionDao().upsert(item.toEntity(uid))
+                    outbox.enqueue(queue(SyncEntityTypes.SUBSCRIPTION, item.id))
+                    written++
+                }
+                for (item in dto.recurringTransactions) {
+                    if (mode == RestoreMode.MERGE && db.recurringDao().getByIdRaw(item.id) != null) continue
+                    db.recurringDao().upsert(item.toEntity(uid))
+                    outbox.enqueue(queue(SyncEntityTypes.RECURRING, item.id))
+                    written++
+                }
             }
-            writeCollection(
-                FirestorePaths.debts(uid),
-                dto.debts.map {
-                    it.id to mapOf<String, Any?>(
-                        "ownerId" to uid, "personName" to it.personName,
-                        "amountOriginal" to it.amountOriginal,
-                        "amountRemaining" to it.amountRemaining,
-                        "dueDateIso" to it.dueDateIso,
-                        "installmentAmount" to it.installmentAmount,
-                        "installmentFrequency" to it.installmentFrequency,
-                        "status" to it.status, "note" to it.note,
-                        "createdAt" to it.createdAtEpochMillis,
-                        "updatedAt" to it.updatedAtEpochMillis,
-                    )
-                },
-                mode == RestoreMode.REPLACE,
-            )
-            dto.debtPayments.forEach { p ->
-                batch.set(
-                    db.document(FirestorePaths.debtPayments(uid, p.debtId) + "/" + p.id),
-                    mapOf(
-                        "debtId" to p.debtId, "amount" to p.amount, "dateIso" to p.dateIso,
-                        "note" to p.note, "linkedTransactionId" to p.linkedTransactionId,
-                        "createdAt" to p.createdAtEpochMillis,
-                    )
-                )
-                written++
-                ops++
-                commitIfLarge()
-            }
-            writeCollection(
-                FirestorePaths.receivables(uid),
-                dto.receivables.map {
-                    it.id to mapOf<String, Any?>(
-                        "ownerId" to uid, "personName" to it.personName,
-                        "amountOriginal" to it.amountOriginal,
-                        "amountRemaining" to it.amountRemaining,
-                        "dueDateIso" to it.dueDateIso, "status" to it.status, "note" to it.note,
-                        "createdAt" to it.createdAtEpochMillis,
-                        "updatedAt" to it.updatedAtEpochMillis,
-                    )
-                },
-                mode == RestoreMode.REPLACE,
-            )
-            dto.receivablePayments.forEach { p ->
-                batch.set(
-                    db.document(FirestorePaths.receivablePayments(uid, p.receivableId) + "/" + p.id),
-                    mapOf(
-                        "receivableId" to p.receivableId, "amount" to p.amount,
-                        "dateIso" to p.dateIso, "note" to p.note,
-                        "linkedTransactionId" to p.linkedTransactionId,
-                        "createdAt" to p.createdAtEpochMillis,
-                    )
-                )
-                written++
-                ops++
-                commitIfLarge()
-            }
-            writeCollection(
-                FirestorePaths.bills(uid),
-                dto.bills.map {
-                    it.id to mapOf<String, Any?>(
-                        "ownerId" to uid, "name" to it.name, "amount" to it.amount,
-                        "dueDayOfMonth" to it.dueDayOfMonth,
-                        "remindDaysBefore" to it.remindDaysBefore,
-                        "remindOnDueDate" to it.remindOnDueDate,
-                        "autoAccountId" to it.autoAccountId,
-                        "autoCategoryId" to it.autoCategoryId,
-                        "isActive" to it.isActive, "lastPaidPeriod" to it.lastPaidPeriod,
-                        "createdAt" to it.createdAtEpochMillis,
-                        "updatedAt" to it.updatedAtEpochMillis,
-                    )
-                },
-                mode == RestoreMode.REPLACE,
-            )
-            writeCollection(
-                FirestorePaths.subscriptions(uid),
-                dto.subscriptions.map {
-                    it.id to mapOf<String, Any?>(
-                        "ownerId" to uid, "name" to it.name, "amount" to it.amount,
-                        "cycle" to it.cycle, "nextBillingDateIso" to it.nextBillingDateIso,
-                        "remindDaysBefore" to it.remindDaysBefore, "categoryId" to it.categoryId,
-                        "isActive" to it.isActive, "note" to it.note,
-                        "createdAt" to it.createdAtEpochMillis,
-                        "updatedAt" to it.updatedAtEpochMillis,
-                    )
-                },
-                mode == RestoreMode.REPLACE,
-            )
-            writeCollection(
-                FirestorePaths.recurringTransactions(uid),
-                dto.recurringTransactions.map {
-                    it.id to mapOf<String, Any?>(
-                        "ownerId" to uid, "name" to it.name, "type" to it.type,
-                        "amount" to it.amount, "categoryId" to it.categoryId,
-                        "categoryName" to it.categoryName, "accountId" to it.accountId,
-                        "accountName" to it.accountName, "note" to it.note,
-                        "frequency" to it.frequency, "nextRunDateIso" to it.nextRunDateIso,
-                        "lastRunDateIso" to it.lastRunDateIso, "isActive" to it.isActive,
-                        "createdAt" to it.createdAtEpochMillis,
-                        "updatedAt" to it.updatedAtEpochMillis,
-                    )
-                },
-                mode == RestoreMode.REPLACE,
-            )
-            batch.commit()
+            syncScheduler.requestSync()
             auditLogRepository.log(uid, AuditEvent.BACKUP_RESTORED, "Restore selesai ($written item).")
             written
         }
     }
+
+    // ------------------------------------------------------- helper internal
+
+    private suspend fun accountDaoSynced() = db.accountDao().getSyncedIds()
+    private suspend fun categoryDaoSynced() = db.categoryDao().getSyncedIds()
+    private suspend fun transactionDaoSynced() = db.transactionDao().getSyncedIds()
+    private suspend fun budgetDaoSynced() = db.budgetDao().getSyncedIds()
+    private suspend fun goalDaoSynced() = db.savingsGoalDao().getSyncedIds()
+    private suspend fun contributionDaoSynced() = db.savingsContributionDao().getSyncedIds()
+    private suspend fun debtDaoSynced() = db.debtDao().getSyncedIds()
+    private suspend fun debtPaymentDaoSynced() = db.debtPaymentDao().getSyncedIds()
+    private suspend fun receivableDaoSynced() = db.receivableDao().getSyncedIds()
+    private suspend fun receivablePaymentDaoSynced() = db.receivablePaymentDao().getSyncedIds()
+    private suspend fun billDaoSynced() = db.billDao().getSyncedIds()
+    private suspend fun subscriptionDaoSynced() = db.subscriptionDao().getSyncedIds()
+    private suspend fun recurringDaoSynced() = db.recurringDao().getSyncedIds()
+
+    /** Hapus lunak data tersinkron (tombstone) + antrean DELETE cloud. */
+    private suspend fun softDelete(entityType: String, id: String, timestamp: Long) {
+        when (entityType) {
+            SyncEntityTypes.ACCOUNT -> db.accountDao().getByIdRaw(id)?.let {
+                db.accountDao().upsert(it.copy(deleted = true, syncStatus = SyncStatus.PENDING, updatedAt = timestamp))
+                db.outboxDao().enqueue(OutboxEntity(entityType = entityType, entityId = id, op = SyncOps.DELETE, enqueuedAt = timestamp))
+            }
+            SyncEntityTypes.CATEGORY -> db.categoryDao().getByIdRaw(id)?.let {
+                db.categoryDao().upsert(it.copy(deleted = true, syncStatus = SyncStatus.PENDING, updatedAt = timestamp))
+                db.outboxDao().enqueue(OutboxEntity(entityType = entityType, entityId = id, op = SyncOps.DELETE, enqueuedAt = timestamp))
+            }
+            SyncEntityTypes.TRANSACTION -> db.transactionDao().getByIdRaw(id)?.let {
+                db.transactionDao().upsert(it.copy(deleted = true, syncStatus = SyncStatus.PENDING, updatedAt = timestamp))
+                db.outboxDao().enqueue(OutboxEntity(entityType = entityType, entityId = id, op = SyncOps.DELETE, enqueuedAt = timestamp))
+            }
+            SyncEntityTypes.BUDGET -> db.budgetDao().getByIdRaw(id)?.let {
+                db.budgetDao().upsert(it.copy(deleted = true, syncStatus = SyncStatus.PENDING, updatedAt = timestamp))
+                db.outboxDao().enqueue(OutboxEntity(entityType = entityType, entityId = id, op = SyncOps.DELETE, enqueuedAt = timestamp))
+            }
+            SyncEntityTypes.SAVINGS_GOAL -> db.savingsGoalDao().getByIdRaw(id)?.let {
+                db.savingsGoalDao().upsert(it.copy(deleted = true, syncStatus = SyncStatus.PENDING, updatedAt = timestamp))
+                db.outboxDao().enqueue(OutboxEntity(entityType = entityType, entityId = id, op = SyncOps.DELETE, enqueuedAt = timestamp))
+            }
+            SyncEntityTypes.SAVINGS_CONTRIBUTION -> db.savingsContributionDao().getByIdRaw(id)?.let {
+                db.savingsContributionDao().upsert(it.copy(deleted = true, syncStatus = SyncStatus.PENDING, updatedAt = timestamp))
+                db.outboxDao().enqueue(OutboxEntity(entityType = entityType, entityId = id, op = SyncOps.DELETE, enqueuedAt = timestamp))
+            }
+            SyncEntityTypes.DEBT -> db.debtDao().getByIdRaw(id)?.let {
+                db.debtDao().upsert(it.copy(deleted = true, syncStatus = SyncStatus.PENDING, updatedAt = timestamp))
+                db.outboxDao().enqueue(OutboxEntity(entityType = entityType, entityId = id, op = SyncOps.DELETE, enqueuedAt = timestamp))
+            }
+            SyncEntityTypes.DEBT_PAYMENT -> db.debtPaymentDao().getByIdRaw(id)?.let {
+                db.debtPaymentDao().upsert(it.copy(deleted = true, syncStatus = SyncStatus.PENDING, updatedAt = timestamp))
+                db.outboxDao().enqueue(OutboxEntity(entityType = entityType, entityId = id, op = SyncOps.DELETE, enqueuedAt = timestamp))
+            }
+            SyncEntityTypes.RECEIVABLE -> db.receivableDao().getByIdRaw(id)?.let {
+                db.receivableDao().upsert(it.copy(deleted = true, syncStatus = SyncStatus.PENDING, updatedAt = timestamp))
+                db.outboxDao().enqueue(OutboxEntity(entityType = entityType, entityId = id, op = SyncOps.DELETE, enqueuedAt = timestamp))
+            }
+            SyncEntityTypes.RECEIVABLE_PAYMENT -> db.receivablePaymentDao().getByIdRaw(id)?.let {
+                db.receivablePaymentDao().upsert(it.copy(deleted = true, syncStatus = SyncStatus.PENDING, updatedAt = timestamp))
+                db.outboxDao().enqueue(OutboxEntity(entityType = entityType, entityId = id, op = SyncOps.DELETE, enqueuedAt = timestamp))
+            }
+            SyncEntityTypes.BILL -> db.billDao().getByIdRaw(id)?.let {
+                db.billDao().upsert(it.copy(deleted = true, syncStatus = SyncStatus.PENDING, updatedAt = timestamp))
+                db.outboxDao().enqueue(OutboxEntity(entityType = entityType, entityId = id, op = SyncOps.DELETE, enqueuedAt = timestamp))
+            }
+            SyncEntityTypes.SUBSCRIPTION -> db.subscriptionDao().getByIdRaw(id)?.let {
+                db.subscriptionDao().upsert(it.copy(deleted = true, syncStatus = SyncStatus.PENDING, updatedAt = timestamp))
+                db.outboxDao().enqueue(OutboxEntity(entityType = entityType, entityId = id, op = SyncOps.DELETE, enqueuedAt = timestamp))
+            }
+            SyncEntityTypes.RECURRING -> db.recurringDao().getByIdRaw(id)?.let {
+                db.recurringDao().upsert(it.copy(deleted = true, syncStatus = SyncStatus.PENDING, updatedAt = timestamp))
+                db.outboxDao().enqueue(OutboxEntity(entityType = entityType, entityId = id, op = SyncOps.DELETE, enqueuedAt = timestamp))
+            }
+        }
+    }
+
+    // ------------------------------------------------- DTO -> Entity mapper
+
+    private fun AccountDto.toEntity(ownerId: String) = AccountEntity(
+        id = id, ownerId = ownerId, name = name, type = type,
+        balanceStart = balanceStart, balanceCurrent = balanceCurrent,
+        isActive = isActive, lowBalanceThreshold = lowBalanceThreshold,
+        createdAt = createdAtEpochMillis, updatedAt = updatedAtEpochMillis,
+        syncStatus = SyncStatus.PENDING, deleted = false,
+    )
+
+    private fun CategoryDto.toEntity(ownerId: String) = CategoryEntity(
+        id = id, ownerId = ownerId, name = name, type = type,
+        iconKey = iconKey, colorHex = colorHex, isDefault = isDefault, isActive = isActive,
+        createdAt = createdAtEpochMillis, updatedAt = createdAtEpochMillis,
+        syncStatus = SyncStatus.PENDING, deleted = false,
+    )
+
+    private fun TransactionDto.toEntity(ownerId: String) = TransactionEntity(
+        id = id, ownerId = ownerId, type = type, direction = direction,
+        amount = amount, categoryId = categoryId, categoryName = categoryName,
+        name = name, accountId = accountId, accountName = accountName,
+        counterAccountId = counterAccountId, counterAccountName = counterAccountName,
+        transferId = transferId, dateIso = dateIso, timeMinutes = timeMinutes,
+        note = note, tags = tags, attachments = attachments,
+        splits = splits.map { SplitPartColumn(it.categoryId, it.categoryName, it.amount) },
+        reimbursementStatus = reimbursementStatus, reimbursedAmount = reimbursedAmount,
+        source = source, createdAt = createdAtEpochMillis, updatedAt = updatedAtEpochMillis,
+        syncStatus = SyncStatus.PENDING, deleted = false,
+    )
+
+    private fun BudgetDto.toEntity(ownerId: String) = BudgetEntity(
+        id = id, ownerId = ownerId, name = name, period = period,
+        amountLimit = amountLimit, categoryId = categoryId, categoryName = categoryName,
+        isActive = isActive, lastAlertPeriodKey = lastAlertPeriodKey, lastAlertLevel = lastAlertLevel,
+        createdAt = createdAtEpochMillis, updatedAt = updatedAtEpochMillis,
+        syncStatus = SyncStatus.PENDING, deleted = false,
+    )
+
+    private fun SavingsGoalDto.toEntity(ownerId: String) = SavingsGoalEntity(
+        id = id, ownerId = ownerId, name = name,
+        targetAmount = targetAmount, savedAmount = savedAmount,
+        targetDateIso = targetDateIso, reminder = reminder, customDay = customDay,
+        isActive = isActive, createdAt = createdAtEpochMillis, updatedAt = updatedAtEpochMillis,
+        syncStatus = SyncStatus.PENDING, deleted = false,
+    )
+
+    private fun ContributionDto.toEntity(ownerId: String) = SavingsContributionEntity(
+        id = id, goalId = goalId, amount = amount, dateIso = dateIso,
+        note = note, linkedTransactionId = linkedTransactionId,
+        createdAt = createdAtEpochMillis, updatedAt = createdAtEpochMillis,
+        syncStatus = SyncStatus.PENDING, deleted = false,
+    )
+
+    private fun DebtDto.toEntity(ownerId: String) = DebtEntity(
+        id = id, ownerId = ownerId, personName = personName,
+        amountOriginal = amountOriginal, amountRemaining = amountRemaining,
+        dueDateIso = dueDateIso, installmentAmount = installmentAmount,
+        installmentFrequency = installmentFrequency, status = status, note = note,
+        createdAt = createdAtEpochMillis, updatedAt = updatedAtEpochMillis,
+        syncStatus = SyncStatus.PENDING, deleted = false,
+    )
+
+    private fun DebtPaymentDto.toEntity(ownerId: String) = DebtPaymentEntity(
+        id = id, debtId = debtId, amount = amount, dateIso = dateIso,
+        note = note, linkedTransactionId = linkedTransactionId,
+        createdAt = createdAtEpochMillis, updatedAt = createdAtEpochMillis,
+        syncStatus = SyncStatus.PENDING, deleted = false,
+    )
+
+    private fun ReceivableDto.toEntity(ownerId: String) = ReceivableEntity(
+        id = id, ownerId = ownerId, personName = personName,
+        amountOriginal = amountOriginal, amountRemaining = amountRemaining,
+        dueDateIso = dueDateIso, status = status, note = note,
+        createdAt = createdAtEpochMillis, updatedAt = updatedAtEpochMillis,
+        syncStatus = SyncStatus.PENDING, deleted = false,
+    )
+
+    private fun ReceivablePaymentDto.toEntity(ownerId: String) = ReceivablePaymentEntity(
+        id = id, receivableId = receivableId, amount = amount, dateIso = dateIso,
+        note = note, linkedTransactionId = linkedTransactionId,
+        createdAt = createdAtEpochMillis, updatedAt = createdAtEpochMillis,
+        syncStatus = SyncStatus.PENDING, deleted = false,
+    )
+
+    private fun BillDto.toEntity(ownerId: String) = BillEntity(
+        id = id, ownerId = ownerId, name = name, amount = amount,
+        dueDayOfMonth = dueDayOfMonth, remindDaysBefore = remindDaysBefore,
+        remindOnDueDate = remindOnDueDate, autoAccountId = autoAccountId,
+        autoCategoryId = autoCategoryId, isActive = isActive,
+        lastPaidPeriod = lastPaidPeriod, note = "",
+        createdAt = createdAtEpochMillis, updatedAt = updatedAtEpochMillis,
+        syncStatus = SyncStatus.PENDING, deleted = false,
+    )
+
+    private fun SubscriptionDto.toEntity(ownerId: String) = SubscriptionEntity(
+        id = id, ownerId = ownerId, name = name, amount = amount,
+        cycle = cycle, nextBillingDateIso = nextBillingDateIso,
+        remindDaysBefore = remindDaysBefore, categoryId = categoryId,
+        isActive = isActive, note = note,
+        createdAt = createdAtEpochMillis, updatedAt = updatedAtEpochMillis,
+        syncStatus = SyncStatus.PENDING, deleted = false,
+    )
+
+    private fun RecurringDto.toEntity(ownerId: String) = RecurringTransactionEntity(
+        id = id, ownerId = ownerId, name = name, type = type, amount = amount,
+        categoryId = categoryId, categoryName = categoryName,
+        accountId = accountId, accountName = accountName, note = note,
+        frequency = frequency, nextRunDateIso = nextRunDateIso, lastRunDateIso = lastRunDateIso,
+        isActive = isActive, createdAt = createdAtEpochMillis, updatedAt = updatedAtEpochMillis,
+        syncStatus = SyncStatus.PENDING, deleted = false,
+    )
 }
 
 enum class RestoreMode { MERGE, REPLACE }

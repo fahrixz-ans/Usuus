@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "1053305055003",
+    "project_id": "transaction-flow-381d1",
+    "storage_bucket": "transaction-flow-381d1.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:1053305055003:android:0fc9aeceeb3a3a0f7095be",
+        "android_client_info": {
+          "package_name": "com.fantrative.transaction.flow"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyBAl61VVFipQZNi5iWCaTzm0_-1KPrSu4I"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

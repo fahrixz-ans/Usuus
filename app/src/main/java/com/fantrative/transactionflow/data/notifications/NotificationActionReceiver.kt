@@ -3,9 +3,8 @@ package com.fantrative.transactionflow.data.notifications
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
-import com.fantrative.transactionflow.data.firebase.FirebaseProvider
 import com.fantrative.transactionflow.data.repository.RecurringTransactionRepositoryImpl
-import com.fantrative.transactionflow.domain.repository.RecurringTransactionRepository
+import com.fantrative.transactionflow.data.sync.SyncIdentity
 import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -26,11 +25,11 @@ class NotificationActionReceiver : BroadcastReceiver() {
     lateinit var recurringRepository: RecurringTransactionRepositoryImpl
 
     @Inject
-    lateinit var firebaseProvider: FirebaseProvider
+    lateinit var identity: SyncIdentity
 
     override fun onReceive(context: Context, intent: Intent) {
         val id = intent.getStringExtra(EXTRA_ID) ?: return
-        val uid = firebaseProvider.auth?.currentUser?.uid ?: return
+        val uid = identity.uid
         val pending = goAsync()
         CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
             try {

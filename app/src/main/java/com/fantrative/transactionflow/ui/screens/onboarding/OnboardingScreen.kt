@@ -55,9 +55,10 @@ private val onboardingPages = listOf(
         icon = Icons.Filled.Savings,
     ),
     OnboardingPage(
-        title = "Data aman di akunmu",
-        description = "Setiap transaksi tersimpan otomatis di akun cloud-mu. " +
-            "Akses dari perangkat mana pun tanpa kehilangan data.",
+        title = "Data aman di perangkatmu",
+        description = "Setiap transaksi tersimpan lebih dulu di perangkatmu — " +
+            "bisa dipakai penuh tanpa internet. Saat online, data " +
+            "tersinkronisasi otomatis ke cloud sebagai cadangan.",
         icon = Icons.Filled.Lock,
     ),
 )

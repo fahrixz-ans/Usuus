@@ -7,7 +7,7 @@ import androidx.work.WorkerParameters
 import com.fantrative.transactionflow.R
 import com.fantrative.transactionflow.core.CurrencyUtils
 import com.fantrative.transactionflow.core.DateUtils
-import com.fantrative.transactionflow.data.firebase.FirebaseProvider
+import com.fantrative.transactionflow.data.sync.SyncIdentity
 import com.fantrative.transactionflow.data.notifications.DeepLinks
 import com.fantrative.transactionflow.data.notifications.NotificationHelper
 import com.fantrative.transactionflow.domain.engine.BudgetEvaluator
@@ -28,7 +28,7 @@ import kotlinx.coroutines.flow.first
 class BudgetCheckWorker @AssistedInject constructor(
     @Assisted appContext: Context,
     @Assisted params: WorkerParameters,
-    private val firebaseProvider: FirebaseProvider,
+    private val identity: SyncIdentity,
     private val budgetRepository: BudgetRepository,
     private val transactionRepository: TransactionRepository,
     private val settingsRepository: SettingsRepository,
@@ -36,7 +36,7 @@ class BudgetCheckWorker @AssistedInject constructor(
 ) : CoroutineWorker(appContext, params) {
 
     override suspend fun doWork(): Result {
-        val uid = firebaseProvider.auth?.currentUser?.uid ?: return Result.success()
+        val uid = identity.uid
         val today = DateUtils.today()
         val settings = settingsRepository.notificationSettings.first()
         val budgets = budgetRepository.getBudgets(uid).dataOrNull().orEmpty()

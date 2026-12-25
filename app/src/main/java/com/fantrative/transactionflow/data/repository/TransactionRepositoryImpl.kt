@@ -1,16 +1,19 @@
 package com.fantrative.transactionflow.data.repository
 
+import androidx.room.withTransaction
 import com.fantrative.transactionflow.core.AppResult
 import com.fantrative.transactionflow.core.appResult
-import com.fantrative.transactionflow.data.firebase.FirebaseProvider
-import com.fantrative.transactionflow.data.firebase.FirestoreFlow.observe
-import com.fantrative.transactionflow.data.firebase.FirestoreMappers.transactionToMap
-import com.fantrative.transactionflow.data.firebase.FirestoreMappers.toTransaction
-import com.fantrative.transactionflow.data.firebase.FirestoreMappers.transferMetaToMap
-import com.fantrative.transactionflow.data.firebase.FirestorePaths
+import com.fantrative.transactionflow.data.local.EntityMappers.toDomain
+import com.fantrative.transactionflow.data.local.EntityMappers.toEntity
+import com.fantrative.transactionflow.data.local.OutboxEntity
+import com.fantrative.transactionflow.data.local.SyncEntityTypes
+import com.fantrative.transactionflow.data.local.SyncOps
+import com.fantrative.transactionflow.data.local.SyncStatus
+import com.fantrative.transactionflow.data.local.TransactionFlowDatabase
+import com.fantrative.transactionflow.data.local.TransferEntity
+import com.fantrative.transactionflow.data.sync.SyncScheduler
 import com.fantrative.transactionflow.domain.engine.BalanceEngine
 import com.fantrative.transactionflow.domain.engine.DuplicateDetector
-import com.fantrative.transactionflow.domain.model.EntrySource
 import com.fantrative.transactionflow.domain.model.Transaction
 import com.fantrative.transactionflow.domain.model.TransactionFilter
 import com.fantrative.transactionflow.domain.model.TransactionType
@@ -18,35 +21,63 @@ import com.fantrative.transactionflow.domain.model.TransferDirection
 import com.fantrative.transactionflow.domain.repository.PageCursor
 import com.fantrative.transactionflow.domain.repository.TransactionPage
 import com.fantrative.transactionflow.domain.repository.TransactionRepository
-import com.google.firebase.firestore.FieldValue
-import com.google.firebase.firestore.Query
-import com.google.firebase.firestore.Query.Direction
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.tasks.await
+import kotlinx.coroutines.flow.map
 import java.time.LocalDate
-import java.time.LocalDateTime
 import java.time.LocalTime
-import java.time.ZoneId
+import java.util.UUID
 import javax.inject.Inject
 import javax.inject.Singleton
 
 /**
- * Implementasi repository transaksi berbasis Firestore.
- *
- * Keamanan saldo:
- * - Setiap operasi adalah WriteBatch ATOMIK: transaksi + FieldValue.increment
- *   pada saldo akun terkait, sehingga tidak pernah ada perubahan setengah jadi.
- * - Transfer membuat DUA entri terhubung (OUT + IN) + metadata transfer
- *   dalam SATU batch.
+ * Repositori transaksi BERBASIS ROOM (offline-first). Setiap penulisan:
+ * 1. simpan ke Room + perbarui saldo akun cache + daftarkan outbox —
+ *    SEMUANYA dalam satu transaksi database atomik;
+ * 2. jadwalkan sinkronisasi WorkManager (tidak memblokir UI).
+ * Tidak ada operasi tulis yang bergantung pada koneksi internet.
  */
 @Singleton
 class TransactionRepositoryImpl @Inject constructor(
-    private val firebase: FirebaseProvider,
+    private val db: TransactionFlowDatabase,
+    private val syncScheduler: SyncScheduler,
 ) : TransactionRepository {
 
-    private val db get() = firebase.requireDb()
+    private val dao = db.transactionDao()
+    private val accountDao = db.accountDao()
+    private val transferDao = db.transferDao()
+    private val outboxDao = db.outboxDao()
 
-    // ---------------------------------------------------------------- load
+    private fun now(): Long = System.currentTimeMillis()
+
+    private fun queueUpsert(entityType: String, entityId: String) =
+        OutboxEntity(entityType = entityType, entityId = entityId, op = SyncOps.UPSERT, enqueuedAt = now())
+
+    private fun queueDelete(entityType: String, entityId: String) =
+        OutboxEntity(entityType = entityType, entityId = entityId, op = SyncOps.DELETE, enqueuedAt = now())
+
+    // ------------------------------------------------------------------ baca
+
+    override fun observeRecentTransactions(uid: String, limit: Long): Flow<List<Transaction>> =
+        dao.observeRecent(limit.toInt()).map { rows -> rows.map { it.toDomain() } }
+
+    override fun observeTransactionsOnDate(uid: String, date: LocalDate): Flow<List<Transaction>> =
+        dao.observeOnDate(date.toString()).map { rows -> rows.map { it.toDomain() } }
+
+    override suspend fun getTransactionsBetween(
+        uid: String,
+        from: LocalDate,
+        to: LocalDate,
+    ): AppResult<List<Transaction>> = appResult("Gagal memuat transaksi.") {
+        dao.getBetween(from.toString(), to.toString()).map { it.toDomain() }
+    }
+
+    override suspend fun getTransaction(uid: String, transactionId: String): AppResult<Transaction?> =
+        appResult("Gagal memuat transaksi.") { dao.getById(transactionId)?.toDomain() }
+
+    override suspend fun findTransferCounterpart(uid: String, tx: Transaction): AppResult<Transaction?> =
+        appResult("Gagal memuat pasangan transfer.") {
+            dao.findCounterpart(tx.transferId, tx.id)?.toDomain()
+        }
 
     override suspend fun loadPage(
         uid: String,
@@ -54,115 +85,111 @@ class TransactionRepositoryImpl @Inject constructor(
         cursor: PageCursor?,
         limit: Int,
     ): AppResult<TransactionPage> = appResult("Gagal memuat riwayat transaksi.") {
-        val needsLocalSearch = filter.query.isNotBlank() ||
-            filter.minAmount != null || filter.maxAmount != null
-        if (!needsLocalSearch) {
-            var query: Query = baseQuery(uid, filter, limit)
-            cursor?.let { query = query.startAfter(it.dateIso, it.createdAt) }
-            val snapshot = query.get().await()
-            val items = snapshot.documents.map { it.toTransaction() }
-            val last = snapshot.documents.lastOrNull()
-            TransactionPage(
-                items = items,
-                nextCursor = if (snapshot.size() < limit || last == null) null
-                else PageCursor(last.getString("dateIso") ?: "", last.getLong("createdAt") ?: 0L),
-            )
+        val needsLocalFilter =
+            filter.query.isNotBlank() || filter.minAmount != null || filter.maxAmount != null
+
+        if (!needsLocalFilter) {
+            val rows = if (filter.sortNewestFirst) {
+                dao.pageFilteredNewest(
+                    cursorDate = cursor?.dateIso,
+                    cursorCreatedAt = cursor?.createdAt ?: 0L,
+                    accountId = filter.accountId,
+                    categoryId = filter.categoryId,
+                    type = filter.type?.name,
+                    dateFrom = filter.dateFrom?.toString(),
+                    dateTo = filter.dateTo?.toString(),
+                    limit = limit + 1,
+                )
+            } else {
+                dao.pageFilteredOldest(
+                    cursorDate = cursor?.dateIso,
+                    cursorCreatedAt = cursor?.createdAt ?: 0L,
+                    accountId = filter.accountId,
+                    categoryId = filter.categoryId,
+                    type = filter.type?.name,
+                    dateFrom = filter.dateFrom?.toString(),
+                    dateTo = filter.dateTo?.toString(),
+                    limit = limit + 1,
+                )
+            }
+            val items = rows.take(limit).map { it.toDomain() }
+            val nextCursor = if (rows.size > limit) {
+                val last = rows[limit - 1]
+                PageCursor(last.dateIso, last.createdAt)
+            } else null
+            TransactionPage(items, nextCursor)
         } else {
-            // Pencarian teks/nominal tidak didukung query server: halaman
-            // dimuat berulang (maksimum 20 halaman) lalu difilter lokal.
-            var current: PageCursor? = null
+            // Pencarian teks & nominal disaring lokal — ambil bertahap dari Room.
             val collected = mutableListOf<Transaction>()
             var pages = 0
-            while (pages < 20 && collected.size < limit) {
-                var query: Query = baseQuery(uid, filter, 50)
-                current?.let { query = query.startAfter(it.dateIso, it.createdAt) }
-                val snapshot = query.get().await()
-                if (snapshot.isEmpty) break
-                val items = snapshot.documents.map { it.toTransaction() }
-                collected += items.filter { filter.matches(it) }
-                val last = snapshot.documents.lastOrNull()
-                current = if (snapshot.size() < 50 || last == null) null
-                else PageCursor(last.getString("dateIso") ?: "", last.getLong("createdAt") ?: 0L)
+            var exhausted = false
+            var cursorDate: String? = cursor?.dateIso
+            var cursorCreatedAt: Long = cursor?.createdAt ?: 0L
+            var lastRaw: com.fantrative.transactionflow.data.local.TransactionEntity? = null
+            while (collected.size <= limit && pages < 40 && !exhausted) {
+                val rows = if (filter.sortNewestFirst) {
+                    dao.pageFilteredNewest(
+                        cursorDate = cursorDate,
+                        cursorCreatedAt = cursorCreatedAt,
+                        accountId = filter.accountId,
+                        categoryId = filter.categoryId,
+                        type = filter.type?.name,
+                        dateFrom = filter.dateFrom?.toString(),
+                        dateTo = filter.dateTo?.toString(),
+                        limit = 100,
+                    )
+                } else {
+                    dao.pageFilteredOldest(
+                        cursorDate = cursorDate,
+                        cursorCreatedAt = cursorCreatedAt,
+                        accountId = filter.accountId,
+                        categoryId = filter.categoryId,
+                        type = filter.type?.name,
+                        dateFrom = filter.dateFrom?.toString(),
+                        dateTo = filter.dateTo?.toString(),
+                        limit = 100,
+                    )
+                }
+                if (rows.isEmpty()) break
+                collected += rows.map { it.toDomain() }.filter { filter.matches(it) }
+                lastRaw = rows.last()
+                cursorDate = lastRaw.dateIso
+                cursorCreatedAt = lastRaw.createdAt
+                if (rows.size < 100) exhausted = true
                 pages++
-                if (current == null) break
             }
-            TransactionPage(collected.take(limit), current?.takeIf { collected.size >= limit })
+            val nextCursor = if (!exhausted && lastRaw != null) {
+                PageCursor(lastRaw.dateIso, lastRaw.createdAt)
+            } else null
+            TransactionPage(collected.take(limit), nextCursor)
         }
     }
 
-    private fun baseQuery(uid: String, filter: TransactionFilter, limit: Int): Query {
-        var query: Query = db.collection(FirestorePaths.transactions(uid))
-            .orderBy("dateIso", Direction.DESCENDING)
-            .orderBy("createdAt", Direction.DESCENDING)
-        filter.accountId?.let { query = query.whereEqualTo("accountId", it) }
-        filter.categoryId?.let { query = query.whereEqualTo("categoryId", it) }
-        filter.type?.let { query = query.whereEqualTo("type", it.name) }
-        filter.dateFrom?.let { query = query.whereGreaterThanOrEqualTo("dateIso", it.toString()) }
-        filter.dateTo?.let { query = query.whereLessThanOrEqualTo("dateIso", it.toString()) }
-        return query.limit(limit.toLong())
-    }
-
-    override fun observeRecentTransactions(uid: String, limit: Long): Flow<List<Transaction>> =
-        db.collection(FirestorePaths.transactions(uid))
-            .orderBy("dateIso", Direction.DESCENDING)
-            .orderBy("createdAt", Direction.DESCENDING)
-            .limit(limit)
-            .observe { it.toTransaction() }
-
-    override fun observeTransactionsOnDate(uid: String, date: LocalDate): Flow<List<Transaction>> =
-        db.collection(FirestorePaths.transactions(uid))
-            .whereEqualTo("dateIso", date.toString())
-            .observe { it.toTransaction() }
-
-    override suspend fun getTransactionsBetween(
-        uid: String,
-        from: LocalDate,
-        to: LocalDate,
-    ): AppResult<List<Transaction>> = appResult("Gagal memuat transaksi pada rentang tanggal.") {
-        db.collection(FirestorePaths.transactions(uid))
-            .whereGreaterThanOrEqualTo("dateIso", from.toString())
-            .whereLessThanOrEqualTo("dateIso", to.toString())
-            .get().await()
-            .documents.map { it.toTransaction() }
-    }
-
-    override suspend fun getTransaction(uid: String, transactionId: String): AppResult<Transaction?> =
-        appResult("Gagal memuat detail transaksi.") {
-            db.document(FirestorePaths.transaction(uid, transactionId)).get().await()
-                ?.toTransaction()
-        }
-
-    override suspend fun findTransferCounterpart(
-        uid: String,
-        tx: Transaction,
-    ): AppResult<Transaction?> = appResult("Gagal memuat pasangan transfer.") {
-        if (tx.transferId.isBlank()) null
-        else db.collection(FirestorePaths.transactions(uid))
-            .whereEqualTo("transferId", tx.transferId)
-            .limit(2).get().await().documents.map { it.toTransaction() }
-            .firstOrNull { it.direction != tx.direction && it.id != tx.id }
-    }
-
-    // ---------------------------------------------------------------- write
+    // ------------------------------------------------------------------ tulis
 
     override suspend fun addTransaction(uid: String, tx: Transaction): AppResult<Transaction> =
         appResult("Gagal menyimpan transaksi.") {
-            val txRef = db.collection(FirestorePaths.transactions(uid)).document()
-            val delta = BalanceEngine.deltaForAccount(tx, tx.accountId)
-            val batch = db.batch()
-            batch.set(
-                txRef,
-                transactionToMap(tx.copy(id = txRef.id, ownerId = uid), isNew = true)
+            require(tx.type != TransactionType.TRANSFER) {
+                "Transfer harus dicatat melalui addTransfer."
+            }
+            val timestamp = now()
+            val id = tx.id.ifBlank { UUID.randomUUID().toString() }
+            val ready = tx.copy(
+                id = id,
+                ownerId = uid,
+                createdAt = if (tx.createdAt == 0L) timestamp else tx.createdAt,
+                updatedAt = timestamp,
             )
-            batch.update(
-                db.document(FirestorePaths.account(uid, tx.accountId)),
-                mapOf(
-                    "balanceCurrent" to FieldValue.increment(delta),
-                    "updatedAt" to FieldValue.serverTimestamp(),
+            db.withTransaction {
+                dao.upsert(ready.toEntity(SyncStatus.PENDING))
+                accountDao.adjustBalance(
+                    ready.accountId,
+                    BalanceEngine.deltaForAccount(ready, ready.accountId),
                 )
-            )
-            batch.commit().await()
-            tx.copy(id = txRef.id, ownerId = uid)
+                outboxDao.enqueue(queueUpsert(SyncEntityTypes.TRANSACTION, id))
+            }
+            syncScheduler.requestSync()
+            ready
         }
 
     override suspend fun updateTransaction(
@@ -170,61 +197,57 @@ class TransactionRepositoryImpl @Inject constructor(
         old: Transaction,
         new: Transaction,
     ): AppResult<Unit> = appResult("Gagal memperbarui transaksi.") {
-        require(old.id == new.id) { "ID transaksi tidak boleh berubah." }
-        require(old.type != TransactionType.TRANSFER) {
-            "Transfer hanya dapat diubah lewat operasi transfer."
+        require(new.type != TransactionType.TRANSFER) {
+            "Transaksi transfer tidak dapat diubah menjadi jenis lain."
         }
-        val batch = db.batch()
-        batch.set(
-            db.document(FirestorePaths.transaction(uid, new.id)),
-            transactionToMap(new, isNew = false),
-            com.google.firebase.firestore.SetOptions.merge()
+        val timestamp = now()
+        val existing = dao.getByIdRaw(old.id)
+        val updated = new.copy(
+            id = old.id,
+            ownerId = uid,
+            createdAt = existing?.createdAt ?: old.createdAt,
+            updatedAt = timestamp,
         )
-        val oldDelta = BalanceEngine.deltaForAccount(old, old.accountId)
-        val newDelta = BalanceEngine.deltaForAccount(new, new.accountId)
-        if (old.accountId == new.accountId) {
-            if (oldDelta != newDelta) {
-                batch.update(
-                    db.document(FirestorePaths.account(uid, old.accountId)),
-                    mapOf(
-                        "balanceCurrent" to FieldValue.increment(newDelta - oldDelta),
-                        "updatedAt" to FieldValue.serverTimestamp(),
-                    )
-                )
+        db.withTransaction {
+            dao.upsert(updated.toEntity(SyncStatus.PENDING))
+            val affected = buildSet {
+                add(old.accountId); add(new.accountId)
+                if (old.counterAccountId.isNotBlank()) add(old.counterAccountId)
+                if (new.counterAccountId.isNotBlank()) add(new.counterAccountId)
             }
-        } else {
-            batch.update(
-                db.document(FirestorePaths.account(uid, old.accountId)),
-                mapOf(
-                    "balanceCurrent" to FieldValue.increment(-oldDelta),
-                    "updatedAt" to FieldValue.serverTimestamp(),
-                )
-            )
-            batch.update(
-                db.document(FirestorePaths.account(uid, new.accountId)),
-                mapOf(
-                    "balanceCurrent" to FieldValue.increment(newDelta),
-                    "updatedAt" to FieldValue.serverTimestamp(),
-                )
-            )
+            for (accountId in affected) {
+                val oldDelta = BalanceEngine.deltaForAccount(old, accountId)
+                val newDelta = BalanceEngine.deltaForAccount(updated, accountId)
+                if (oldDelta != newDelta) {
+                    accountDao.adjustBalance(accountId, newDelta - oldDelta)
+                    outboxDao.enqueue(queueUpsert(SyncEntityTypes.ACCOUNT, accountId))
+                }
+            }
+            outboxDao.enqueue(queueUpsert(SyncEntityTypes.TRANSACTION, old.id))
         }
-        batch.commit().await()
+        syncScheduler.requestSync()
         Unit
     }
 
     override suspend fun deleteTransaction(uid: String, tx: Transaction): AppResult<Unit> =
         appResult("Gagal menghapus transaksi.") {
-            val delta = BalanceEngine.deltaForAccount(tx, tx.accountId)
-            val batch = db.batch()
-            batch.delete(db.document(FirestorePaths.transaction(uid, tx.id)))
-            batch.update(
-                db.document(FirestorePaths.account(uid, tx.accountId)),
-                mapOf(
-                    "balanceCurrent" to FieldValue.increment(-delta),
-                    "updatedAt" to FieldValue.serverTimestamp(),
+            require(tx.type != TransactionType.TRANSFER) {
+                "Transfer harus dihapus melalui deleteTransfer."
+            }
+            val timestamp = now()
+            db.withTransaction {
+                val existing = dao.getByIdRaw(tx.id) ?: return@withTransaction
+                dao.upsert(
+                    existing.copy(deleted = true, syncStatus = SyncStatus.PENDING, updatedAt = timestamp),
                 )
-            )
-            batch.commit().await()
+                accountDao.adjustBalance(
+                    tx.accountId,
+                    -BalanceEngine.deltaForAccount(tx, tx.accountId),
+                )
+                outboxDao.enqueue(queueUpsert(SyncEntityTypes.ACCOUNT, tx.accountId))
+                outboxDao.enqueue(queueDelete(SyncEntityTypes.TRANSACTION, tx.id))
+            }
+            syncScheduler.requestSync()
             Unit
         }
 
@@ -238,78 +261,62 @@ class TransactionRepositoryImpl @Inject constructor(
         note: String,
     ): AppResult<Pair<Transaction, Transaction>> = appResult("Gagal menyimpan transfer.") {
         require(amount > 0) { "Nominal transfer harus lebih dari 0." }
-        require(fromAccountId != toAccountId) { "Akun asal dan tujuan harus berbeda." }
+        require(fromAccountId != toAccountId) { "Akun asal dan tujuan tidak boleh sama." }
+        val fromAccount = accountDao.getById(fromAccountId)
+            ?: error("Akun asal tidak ditemukan.")
+        val toAccount = accountDao.getById(toAccountId)
+            ?: error("Akun tujuan tidak ditemukan.")
 
-        val txCollection = db.collection(FirestorePaths.transactions(uid))
-        val transferId = db.collection(FirestorePaths.transfers(uid)).document().id
-        val outRef = txCollection.document()
-        val inRef = txCollection.document()
-
-        val fromAccount = db.document(FirestorePaths.account(uid, fromAccountId)).get().await()
-        val toAccount = db.document(FirestorePaths.account(uid, toAccountId)).get().await()
-        require(fromAccount.exists()) { "Akun asal tidak ditemukan." }
-        require(toAccount.exists()) { "Akun tujuan tidak ditemukan." }
-        val fromName = fromAccount.getString("name") ?: ""
-        val toName = toAccount.getString("name") ?: ""
-
+        val timestamp = now()
+        val transferId = UUID.randomUUID().toString()
+        val outId = UUID.randomUUID().toString()
+        val inId = UUID.randomUUID().toString()
         val outTx = Transaction(
-            ownerId = uid,
-            type = TransactionType.TRANSFER,
-            direction = TransferDirection.OUT,
-            amount = amount,
-            name = note.ifBlank { "Transfer ke $toName" },
-            accountId = fromAccountId,
-            accountName = fromName,
-            counterAccountId = toAccountId,
-            counterAccountName = toName,
-            transferId = transferId,
-            date = date,
-            time = time,
-            note = note,
+            id = outId, ownerId = uid, type = TransactionType.TRANSFER,
+            direction = TransferDirection.OUT, amount = amount,
+            accountId = fromAccountId, accountName = fromAccount.name,
+            counterAccountId = toAccountId, counterAccountName = toAccount.name,
+            transferId = transferId, date = date, time = time, note = note,
+            createdAt = timestamp, updatedAt = timestamp,
         )
-        val inTx = outTx.copy(
-            id = inRef.id,
-            direction = TransferDirection.IN,
-            name = note.ifBlank { "Transfer dari $fromName" },
-            accountId = toAccountId,
-            accountName = toName,
-            counterAccountId = fromAccountId,
-            counterAccountName = fromName,
+        val inTx = Transaction(
+            id = inId, ownerId = uid, type = TransactionType.TRANSFER,
+            direction = TransferDirection.IN, amount = amount,
+            accountId = toAccountId, accountName = toAccount.name,
+            counterAccountId = fromAccountId, counterAccountName = fromAccount.name,
+            transferId = transferId, date = date, time = time, note = note,
+            createdAt = timestamp, updatedAt = timestamp,
         )
-
-        val batch = db.batch()
-        batch.set(outRef, transactionToMap(outTx.copy(id = outRef.id), isNew = true))
-        batch.set(inRef, transactionToMap(inTx, isNew = true))
-        batch.update(
-            db.document(FirestorePaths.account(uid, fromAccountId)),
-            mapOf(
-                "balanceCurrent" to FieldValue.increment(-amount),
-                "updatedAt" to FieldValue.serverTimestamp(),
+        db.withTransaction {
+            dao.upsert(outTx.toEntity(SyncStatus.PENDING))
+            dao.upsert(inTx.toEntity(SyncStatus.PENDING))
+            transferDao.upsert(
+                TransferEntity(
+                    transferId = transferId,
+                    fromAccountId = fromAccountId,
+                    fromAccountName = fromAccount.name,
+                    toAccountId = toAccountId,
+                    toAccountName = toAccount.name,
+                    amount = amount,
+                    dateIso = date.toString(),
+                    outTransactionId = outId,
+                    inTransactionId = inId,
+                    note = note,
+                    createdAt = timestamp,
+                    updatedAt = timestamp,
+                    syncStatus = SyncStatus.PENDING,
+                ),
             )
-        )
-        batch.update(
-            db.document(FirestorePaths.account(uid, toAccountId)),
-            mapOf(
-                "balanceCurrent" to FieldValue.increment(amount),
-                "updatedAt" to FieldValue.serverTimestamp(),
-            )
-        )
-        batch.set(
-            db.document(FirestorePaths.transfer(uid, transferId)),
-            transferMetaToMap(
-                fromAccountId = fromAccountId,
-                fromAccountName = fromName,
-                toAccountId = toAccountId,
-                toAccountName = toName,
-                amount = amount,
-                dateIso = date.toString(),
-                outTransactionId = outRef.id,
-                inTransactionId = inRef.id,
-                note = note,
-            )
-        )
-        batch.commit().await()
-        outTx.copy(id = outRef.id) to inTx
+            accountDao.adjustBalance(fromAccountId, -amount)
+            accountDao.adjustBalance(toAccountId, amount)
+            outboxDao.enqueue(queueUpsert(SyncEntityTypes.TRANSACTION, outId))
+            outboxDao.enqueue(queueUpsert(SyncEntityTypes.TRANSACTION, inId))
+            outboxDao.enqueue(queueUpsert(SyncEntityTypes.TRANSFER, transferId))
+            outboxDao.enqueue(queueUpsert(SyncEntityTypes.ACCOUNT, fromAccountId))
+            outboxDao.enqueue(queueUpsert(SyncEntityTypes.ACCOUNT, toAccountId))
+        }
+        syncScheduler.requestSync()
+        outTx to inTx
     }
 
     override suspend fun deleteTransfer(
@@ -317,26 +324,34 @@ class TransactionRepositoryImpl @Inject constructor(
         outTx: Transaction,
         inTx: Transaction,
     ): AppResult<Unit> = appResult("Gagal menghapus transfer.") {
-        BalanceEngine.validateTransferPair(outTx, inTx)?.let { require(false) { it } }
-        val batch = db.batch()
-        batch.delete(db.document(FirestorePaths.transaction(uid, outTx.id)))
-        batch.delete(db.document(FirestorePaths.transaction(uid, inTx.id)))
-        batch.delete(db.document(FirestorePaths.transfer(uid, outTx.transferId)))
-        batch.update(
-            db.document(FirestorePaths.account(uid, outTx.accountId)),
-            mapOf(
-                "balanceCurrent" to FieldValue.increment(outTx.amount),
-                "updatedAt" to FieldValue.serverTimestamp(),
-            )
-        )
-        batch.update(
-            db.document(FirestorePaths.account(uid, inTx.accountId)),
-            mapOf(
-                "balanceCurrent" to FieldValue.increment(-inTx.amount),
-                "updatedAt" to FieldValue.serverTimestamp(),
-            )
-        )
-        batch.commit().await()
+        val timestamp = now()
+        db.withTransaction {
+            val outRow = dao.getByIdRaw(outTx.id)
+            val inRow = dao.getByIdRaw(inTx.id)
+            if (outRow != null) {
+                dao.upsert(outRow.copy(deleted = true, syncStatus = SyncStatus.PENDING, updatedAt = timestamp))
+            }
+            if (inRow != null) {
+                dao.upsert(inRow.copy(deleted = true, syncStatus = SyncStatus.PENDING, updatedAt = timestamp))
+            }
+            transferDao.getByIdRaw(outTx.transferId)?.let { transfer ->
+                transferDao.upsert(transfer.copy(deleted = true, syncStatus = SyncStatus.PENDING, updatedAt = timestamp))
+            }
+            if (outTx.amount > 0 && outTx.accountId.isNotBlank()) {
+                accountDao.adjustBalance(outTx.accountId, outTx.amount)
+                outboxDao.enqueue(queueUpsert(SyncEntityTypes.ACCOUNT, outTx.accountId))
+            }
+            if (inTx.amount > 0 && inTx.accountId.isNotBlank()) {
+                accountDao.adjustBalance(inTx.accountId, -inTx.amount)
+                outboxDao.enqueue(queueUpsert(SyncEntityTypes.ACCOUNT, inTx.accountId))
+            }
+            outboxDao.enqueue(queueDelete(SyncEntityTypes.TRANSACTION, outTx.id))
+            outboxDao.enqueue(queueDelete(SyncEntityTypes.TRANSACTION, inTx.id))
+            if (outTx.transferId.isNotBlank()) {
+                outboxDao.enqueue(queueDelete(SyncEntityTypes.TRANSFER, outTx.transferId))
+            }
+        }
+        syncScheduler.requestSync()
         Unit
     }
 
@@ -345,62 +360,46 @@ class TransactionRepositoryImpl @Inject constructor(
         accountId: String,
         newBalance: Long,
         note: String,
-    ): AppResult<Transaction> = appResult("Gagal merekonsiliasi saldo.") {
-        val accountSnap = db.document(FirestorePaths.account(uid, accountId)).get().await()
-        require(accountSnap.exists()) { "Akun tidak ditemukan." }
-        val current = accountSnap.getLong("balanceCurrent") ?: 0L
-        val diff = newBalance - current
-        if (diff == 0L) {
-            return@appResult Transaction(
-                id = "", ownerId = uid, source = EntrySource.ADJUSTMENT,
-                accountId = accountId,
-                accountName = accountSnap.getString("name") ?: "",
-                note = note,
-            )
-        }
-        val txRef = db.collection(FirestorePaths.transactions(uid)).document()
-        val accountName = accountSnap.getString("name") ?: ""
-        val tx = Transaction(
+    ): AppResult<Transaction> = appResult("Gagal mencatat penyesuaian saldo.") {
+        val account = accountDao.getById(accountId)
+            ?: error("Akun tidak ditemukan.")
+        val diff = newBalance - account.balanceCurrent
+        require(diff != 0L) { "Saldo sudah sesuai; tidak ada yang perlu disesuaikan." }
+        val timestamp = now()
+        val id = UUID.randomUUID().toString()
+        val adjustment = Transaction(
+            id = id,
             ownerId = uid,
             type = if (diff > 0) TransactionType.INCOME else TransactionType.EXPENSE,
             amount = kotlin.math.abs(diff),
             categoryId = "adjustment",
-            categoryName = "Penyesuaian Saldo",
-            name = "Rekonsiliasi Saldo",
+            categoryName = "Penyesuaian",
+            name = "Penyesuaian Saldo",
             accountId = accountId,
-            accountName = accountName,
-            date = LocalDate.now(ZoneId.systemDefault()),
-            time = LocalTime.now(ZoneId.systemDefault()),
-            note = note.ifBlank { "Penyesuaian saldo sesuai uang nyata" },
-            source = EntrySource.ADJUSTMENT,
+            accountName = account.name,
+            date = LocalDate.now(),
+            time = LocalTime.now(),
+            note = note,
+            source = com.fantrative.transactionflow.domain.model.EntrySource.ADJUSTMENT,
+            createdAt = timestamp,
+            updatedAt = timestamp,
         )
-        val batch = db.batch()
-        batch.set(txRef, transactionToMap(tx.copy(id = txRef.id), isNew = true))
-        batch.update(
-            db.document(FirestorePaths.account(uid, accountId)),
-            mapOf(
-                "balanceCurrent" to FieldValue.increment(diff),
-                "updatedAt" to FieldValue.serverTimestamp(),
-            )
-        )
-        batch.commit().await()
-        tx.copy(id = txRef.id)
+        db.withTransaction {
+            dao.upsert(adjustment.toEntity(SyncStatus.PENDING))
+            accountDao.adjustBalance(accountId, diff)
+            outboxDao.enqueue(queueUpsert(SyncEntityTypes.TRANSACTION, id))
+            outboxDao.enqueue(queueUpsert(SyncEntityTypes.ACCOUNT, accountId))
+        }
+        syncScheduler.requestSync()
+        adjustment
     }
 
     override suspend fun findPossibleDuplicate(
         uid: String,
         candidate: Transaction,
         windowHours: Int,
-    ): Transaction? = try {
-        val now = LocalDateTime.now(ZoneId.systemDefault())
-        val recent = db.collection(FirestorePaths.transactions(uid))
-            .orderBy("dateIso", Direction.DESCENDING)
-            .limit(50)
-            .get().await().documents.map { it.toTransaction() }
-        DuplicateDetector.findPossibleDuplicate(candidate, recent, windowHours, now)
-    } catch (t: Throwable) {
-        if (t is kotlinx.coroutines.CancellationException) throw t
-        // Deteksi duplikat tidak boleh menggagalkan penyimpanan.
-        null
-    }
+    ): Transaction? = runCatching {
+        val recent = dao.getRecent(50).map { it.toDomain() }
+        DuplicateDetector.findPossibleDuplicate(candidate, recent, windowHours)
+    }.getOrNull()
 }

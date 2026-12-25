@@ -80,18 +80,7 @@ private val PIN_PATTERN = Regex("^\\d{4,6}$")
 
 /** Nama event audit log dalam Bahasa Indonesia. */
 private fun auditEventLabel(event: AuditEvent): String = when (event) {
-    AuditEvent.LOGIN_SUCCESS -> "Login berhasil"
-    AuditEvent.LOGIN_FAILED -> "Login gagal"
-    AuditEvent.LOGOUT -> "Keluar akun"
-    AuditEvent.PASSWORD_RESET_REQUESTED -> "Reset password diminta"
-    AuditEvent.EMAIL_VERIFICATION_SENT -> "Email verifikasi dikirim"
-    AuditEvent.GUEST_SESSION_STARTED -> "Sesi tamu dimulai"
-    AuditEvent.GUEST_UPGRADED -> "Akun tamu dihubungkan"
-    AuditEvent.PROVIDER_LINKED -> "Metode login dihubungkan"
-    AuditEvent.PROVIDER_UNLINKED -> "Metode login dilepas"
-    AuditEvent.PHONE_OTP_SENT -> "Kode OTP dikirim"
-    AuditEvent.PASSWORD_CHANGED -> "Kata sandi diubah"
-    AuditEvent.ACCOUNT_DELETED -> "Akun dihapus"
+    AuditEvent.UNKNOWN -> "Peristiwa tidak dikenal"
     AuditEvent.PIN_ENABLED -> "PIN diaktifkan"
     AuditEvent.PIN_CHANGED -> "PIN diubah"
     AuditEvent.PIN_DISABLED -> "PIN dimatikan"
@@ -112,6 +101,7 @@ private fun auditEventLabel(event: AuditEvent): String = when (event) {
     AuditEvent.APP_LOCK_OPENED -> "Kunci aplikasi terbuka"
     AuditEvent.APP_LOCK_FAILED -> "Percobaan buka kunci gagal"
     AuditEvent.RESTORE_REJECTED -> "Restore ditolak"
+    AuditEvent.SYNC_FAILED -> "Sinkronisasi gagal"
 }
 
 /** Kondisi UI layar Keamanan. */

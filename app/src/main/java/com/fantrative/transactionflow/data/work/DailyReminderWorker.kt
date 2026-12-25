@@ -6,7 +6,7 @@ import androidx.work.CoroutineWorker
 import androidx.work.WorkerParameters
 import com.fantrative.transactionflow.R
 import com.fantrative.transactionflow.core.DateUtils
-import com.fantrative.transactionflow.data.firebase.FirebaseProvider
+import com.fantrative.transactionflow.data.sync.SyncIdentity
 import com.fantrative.transactionflow.data.notifications.DeepLinks
 import com.fantrative.transactionflow.data.notifications.NotificationHelper
 import com.fantrative.transactionflow.domain.engine.ReminderGate
@@ -26,7 +26,7 @@ import kotlinx.coroutines.flow.first
 class DailyReminderWorker @AssistedInject constructor(
     @Assisted appContext: Context,
     @Assisted params: WorkerParameters,
-    private val firebaseProvider: FirebaseProvider,
+    private val identity: SyncIdentity,
     private val transactionRepository: TransactionRepository,
     private val settingsRepository: SettingsRepository,
     private val notificationHelper: NotificationHelper,
@@ -34,7 +34,7 @@ class DailyReminderWorker @AssistedInject constructor(
 ) : CoroutineWorker(appContext, params) {
 
     override suspend fun doWork(): Result {
-        val uid = firebaseProvider.auth?.currentUser?.uid
+        val uid = identity.uid
         if (uid != null) {
             val today = DateUtils.today()
             val result = transactionRepository.getTransactionsBetween(uid, today, today)

@@ -1,0 +1,51 @@
+# CI: Build APK debug + unit test untuk Transaction Flow.
+# Workflow ini berjalan otomatis pada setiap push ke main dan bisa
+# dijalankan ulang manual dari tab Actions (Run workflow).
+name: Android CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  build:
+    name: Build APK & Unit Test
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout kode
+        uses: actions/checkout@v4
+
+      - name: Siapkan JDK 17 (Temurin) + cache Gradle
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: gradle
+
+      - name: Beri izin eksekusi gradlew
+        run: chmod +x gradlew
+
+      - name: Build APK debug (assembleDebug)
+        run: ./gradlew assembleDebug --stacktrace
+
+      - name: Unit test (testDebugUnitTest)
+        run: ./gradlew testDebugUnitTest --stacktrace
+
+      - name: Upload APK debug sebagai artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: TransactionFlow-debug-apk
+          path: app/build/outputs/apk/debug/app-debug.apk
+          retention-days: 14
+
+      - name: Ringkasan hasil CI
+        if: always()
+        run: |
+          echo "=== Ringkasan Android CI ==="
+          echo "Commit: $GITHUB_SHA"
+          ls -lh app/build/outputs/apk/debug/app-debug.apk 2>/dev/null \
+            || echo "APK tidak ditemukan (build gagal — periksa log langkah sebelumnya)."

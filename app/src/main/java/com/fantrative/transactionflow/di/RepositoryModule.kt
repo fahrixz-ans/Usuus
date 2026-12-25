@@ -2,7 +2,6 @@ package com.fantrative.transactionflow.di
 
 import com.fantrative.transactionflow.data.repository.AccountRepositoryImpl
 import com.fantrative.transactionflow.data.repository.AuditLogRepositoryImpl
-import com.fantrative.transactionflow.data.repository.AuthRepositoryImpl
 import com.fantrative.transactionflow.data.repository.BillRepositoryImpl
 import com.fantrative.transactionflow.data.repository.BudgetRepositoryImpl
 import com.fantrative.transactionflow.data.repository.CategoryRepositoryImpl
@@ -15,7 +14,6 @@ import com.fantrative.transactionflow.data.repository.TransactionRepositoryImpl
 import com.fantrative.transactionflow.data.repository.UserRepositoryImpl
 import com.fantrative.transactionflow.domain.repository.AccountRepository
 import com.fantrative.transactionflow.domain.repository.AuditLogRepository
-import com.fantrative.transactionflow.domain.repository.AuthRepository
 import com.fantrative.transactionflow.domain.repository.BillRepository
 import com.fantrative.transactionflow.domain.repository.BudgetRepository
 import com.fantrative.transactionflow.domain.repository.CategoryRepository
@@ -36,10 +34,6 @@ import javax.inject.Singleton
 @Module
 @InstallIn(SingletonComponent::class)
 abstract class RepositoryModule {
-
-    @Binds
-    @Singleton
-    abstract fun bindAuthRepository(impl: AuthRepositoryImpl): AuthRepository
 
     @Binds
     @Singleton

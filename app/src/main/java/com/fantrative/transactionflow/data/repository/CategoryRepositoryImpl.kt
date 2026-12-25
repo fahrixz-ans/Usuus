@@ -1,36 +1,49 @@
 package com.fantrative.transactionflow.data.repository
 
+import androidx.room.withTransaction
 import com.fantrative.transactionflow.core.AppResult
 import com.fantrative.transactionflow.core.appResult
-import com.fantrative.transactionflow.data.firebase.FirebaseProvider
-import com.fantrative.transactionflow.data.firebase.FirestoreFlow.observe
-import com.fantrative.transactionflow.data.firebase.FirestoreMappers.toCategory
-import com.fantrative.transactionflow.data.firebase.FirestorePaths
+import com.fantrative.transactionflow.data.local.EntityMappers.toDomain
+import com.fantrative.transactionflow.data.local.EntityMappers.toEntity
+import com.fantrative.transactionflow.data.local.OutboxEntity
+import com.fantrative.transactionflow.data.local.SyncEntityTypes
+import com.fantrative.transactionflow.data.local.SyncOps
+import com.fantrative.transactionflow.data.local.SyncStatus
+import com.fantrative.transactionflow.data.local.TransactionFlowDatabase
+import com.fantrative.transactionflow.data.sync.SyncScheduler
 import com.fantrative.transactionflow.domain.model.Category
 import com.fantrative.transactionflow.domain.model.CategoryType
 import com.fantrative.transactionflow.domain.repository.CategoryRepository
-import com.google.firebase.firestore.FieldValue
-import com.google.firebase.firestore.SetOptions
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.tasks.await
+import kotlinx.coroutines.flow.map
+import java.util.UUID
 import javax.inject.Inject
 import javax.inject.Singleton
 
+/** Repositori kategori berbasis Room (offline-first). */
 @Singleton
 class CategoryRepositoryImpl @Inject constructor(
-    private val firebase: FirebaseProvider,
+    private val db: TransactionFlowDatabase,
+    private val syncScheduler: SyncScheduler,
 ) : CategoryRepository {
 
-    private val db get() = firebase.requireDb()
+    private val dao = db.categoryDao()
+    private val outboxDao = db.outboxDao()
+
+    private fun now(): Long = System.currentTimeMillis()
+
+    private fun queue(entityId: String) = OutboxEntity(
+        entityType = SyncEntityTypes.CATEGORY,
+        entityId = entityId,
+        op = SyncOps.UPSERT,
+        enqueuedAt = now(),
+    )
 
     override fun observeCategories(uid: String): Flow<List<Category>> =
-        db.collection(FirestorePaths.categories(uid)).observe { it.toCategory() }
+        dao.observeAll().map { rows -> rows.map { it.toDomain() } }
 
-    override suspend fun getCategories(uid: String): AppResult<List<Category>> = appResult(
-        "Gagal memuat kategori."
-    ) {
-        db.collection(FirestorePaths.categories(uid)).get().await().documents.map { it.toCategory() }
-    }
+    override suspend fun getCategories(uid: String): AppResult<List<Category>> =
+        appResult("Gagal memuat kategori.") { dao.getAll().map { it.toDomain() } }
 
     override suspend fun addCategory(
         uid: String,
@@ -39,52 +52,58 @@ class CategoryRepositoryImpl @Inject constructor(
         iconKey: String,
         colorHex: String,
     ): AppResult<Category> = appResult("Gagal menambah kategori.") {
-        val ref = db.collection(FirestorePaths.categories(uid)).document()
+        val timestamp = now()
         val category = Category(
-            id = ref.id,
+            id = UUID.randomUUID().toString(),
             ownerId = uid,
-            name = name.trim(),
+            name = name,
             type = type,
             iconKey = iconKey,
             colorHex = colorHex,
+            isDefault = false,
+            isActive = true,
+            createdAt = timestamp,
         )
-        ref.set(
-            mapOf(
-                "ownerId" to uid,
-                "name" to category.name,
-                "type" to type.name,
-                "iconKey" to iconKey,
-                "colorHex" to colorHex,
-                "isDefault" to false,
-                "isActive" to true,
-                "createdAt" to FieldValue.serverTimestamp(),
-            )
-        ).await()
+        db.withTransaction {
+            dao.upsert(category.toEntity(SyncStatus.PENDING))
+            outboxDao.enqueue(queue(category.id))
+        }
+        syncScheduler.requestSync()
         category
     }
 
     override suspend fun updateCategory(uid: String, category: Category): AppResult<Unit> =
         appResult("Gagal memperbarui kategori.") {
-            db.document(FirestorePaths.category(uid, category.id))
-                .set(
-                    mapOf(
-                        "name" to category.name,
-                        "iconKey" to category.iconKey,
-                        "colorHex" to category.colorHex,
-                        "isActive" to category.isActive,
-                        "updatedAt" to FieldValue.serverTimestamp(),
-                    ),
-                    SetOptions.merge(),
+            val timestamp = now()
+            db.withTransaction {
+                val existing = dao.getByIdRaw(category.id)
+                    ?: error("Kategori tidak ditemukan.")
+                // Jenis kategori tidak dapat diubah (integritas riwayat transaksi).
+                val updated = existing.copy(
+                    name = category.name,
+                    iconKey = category.iconKey,
+                    colorHex = category.colorHex,
+                    isActive = category.isActive,
+                    syncStatus = SyncStatus.PENDING,
+                    updatedAt = timestamp,
                 )
-                .await()
+                dao.upsert(updated)
+                outboxDao.enqueue(queue(category.id))
+            }
+            syncScheduler.requestSync()
             Unit
         }
 
     override suspend fun deactivateCategory(uid: String, categoryId: String): AppResult<Unit> =
         appResult("Gagal menonaktifkan kategori.") {
-            db.document(FirestorePaths.category(uid, categoryId))
-                .update("isActive", false)
-                .await()
+            val timestamp = now()
+            db.withTransaction {
+                val existing = dao.getByIdRaw(categoryId)
+                    ?: error("Kategori tidak ditemukan.")
+                dao.upsert(existing.copy(isActive = false, syncStatus = SyncStatus.PENDING, updatedAt = timestamp))
+                outboxDao.enqueue(queue(categoryId))
+            }
+            syncScheduler.requestSync()
             Unit
         }
 }

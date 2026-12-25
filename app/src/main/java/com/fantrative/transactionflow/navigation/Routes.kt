@@ -1,27 +1,23 @@
 package com.fantrative.transactionflow.navigation
 
 /**
- * Seluruh route navigasi. Deep link notifikasi memakai URI
+ * Seluruh route navigasi. Tidak ada lagi route login/registrasi —
+ * aplikasi langsung ke Dashboard. Deep link notifikasi memakai URI
  * transactionflow://... yang dipetakan ke route yang sama.
  */
 object Routes {
-    // Auth & pengantar
-    const val SPLASH = "splash"
+    // Pengantar
     const val ONBOARDING = "onboarding"
-    const val LOGIN = "login"
-    const val REGISTER = "register"
-    const val FORGOT_PASSWORD = "forgot_password"
-    const val VERIFY_EMAIL = "verify_email"
-    const val PHONE_AUTH = "phone_auth?linkMode={linkMode}"
-    const val CONNECT_ACCOUNT = "connect_account"
-    const val AUTH_CENTER = "auth_center"
 
-    // Tab utama (bottom nav 5 bagian)
+    // Tab utama (bottom nav 4 bagian + FAB tambah)
     const val HOME = "home"
     const val REPORTS = "reports"
     const val ADD_TRANSACTION_TAB = "add_tab"
     const val HISTORY = "history"
     const val MORE = "more"
+
+    // Informasi sinkronisasi
+    const val SYNC_INFO = "sync_info"
 
     // Transaksi
     const val ADD_TRANSACTION = "add_transaction?editId={editId}"
@@ -72,11 +68,6 @@ object Routes {
     const val ARG_BILL_ID = "billId"
     const val ARG_SUBSCRIPTION_ID = "subscriptionId"
     const val ARG_RECURRING_ID = "recurringId"
-    const val ARG_LINK_MODE = "linkMode"
-
-    /** Layar OTP: mode login (false) atau hubungkan ke akun tamu (true). */
-    fun phoneAuth(linkMode: Boolean = false): String =
-        "phone_auth?linkMode=$linkMode"
 
     fun addTransaction(editId: String? = null): String =
         if (editId == null) "add_transaction?editId=" else "add_transaction?editId=$editId"

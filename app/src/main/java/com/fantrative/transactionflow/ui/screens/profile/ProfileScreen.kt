@@ -49,28 +49,19 @@ import com.fantrative.transactionflow.core.AppResult
 import com.fantrative.transactionflow.core.DateUtils
 import com.fantrative.transactionflow.data.firebase.CurrentUser
 import com.fantrative.transactionflow.domain.model.UserProfile
-import com.fantrative.transactionflow.domain.repository.AuthRepository
-import com.fantrative.transactionflow.domain.repository.AuthState
 import com.fantrative.transactionflow.domain.repository.UserRepository
-import com.fantrative.transactionflow.navigation.Routes
-import com.fantrative.transactionflow.ui.components.ErrorState
 import com.fantrative.transactionflow.ui.components.PrimaryButton
-import com.fantrative.transactionflow.ui.components.SectionTitle
-import com.fantrative.transactionflow.ui.components.StatusChip
 import com.fantrative.transactionflow.ui.components.TFCard
 import com.fantrative.transactionflow.ui.components.TFTextField
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import java.time.Instant
 import java.time.ZoneId
 import javax.inject.Inject
-
-private const val LOGIN_REQUIRED_MESSAGE = "Silakan login terlebih dahulu."
 
 /** Kondisi UI layar Profil. */
 data class ProfileUiState(
@@ -79,19 +70,15 @@ data class ProfileUiState(
     val loading: Boolean = true,
     val saving: Boolean = false,
     val message: String? = null,
-    /** Sesi tamu aktif (untuk chip MODE TAMU). */
-    val isGuest: Boolean = false,
-    val phoneNumber: String = "",
 )
 
 /**
- * ViewModel profil: data pengguna realtime (nama, email, verifikasi, foto)
- * dan penyimpanan perubahan nama tampilan.
+ * ViewModel profil lokal: data profil tersimpan di perangkat (dan
+ * tersinkron ke cloud saat online). Tidak ada konsep akun/login.
  */
 @HiltViewModel
 class ProfileViewModel @Inject constructor(
     private val userRepository: UserRepository,
-    private val authRepository: AuthRepository,
     currentUser: CurrentUser,
 ) : ViewModel() {
 
@@ -103,25 +90,12 @@ class ProfileViewModel @Inject constructor(
     init {
         viewModelScope.launch {
             val profileFlow = if (uid == null) {
-                flowOf(null)
+                kotlinx.coroutines.flow.flowOf(null)
             } else {
                 userRepository.observeProfile(uid)
             }
             profileFlow.collect { profile ->
                 _uiState.update { it.copy(profile = profile, loading = false) }
-            }
-        }
-        // Status tamu & nomor telepon realtime dari Firebase Auth.
-        viewModelScope.launch {
-            authRepository.authState.collect { authState ->
-                if (authState is AuthState.Authenticated) {
-                    _uiState.update {
-                        it.copy(
-                            isGuest = authState.isAnonymous,
-                            phoneNumber = authState.phoneNumber,
-                        )
-                    }
-                }
             }
         }
     }
@@ -153,8 +127,9 @@ class ProfileViewModel @Inject constructor(
 }
 
 /**
- * Layar Profil: avatar (inisial/foto), nama yang dapat diedit, email +
- * status verifikasi, tanggal bergabung, dan info ID pengguna.
+ * Layar Profil: avatar (inisial/foto), nama yang dapat diedit, dan
+ * tanggal mulai memakai aplikasi. Tanpa login — tidak ada email/UID/tombol
+ * akun.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -182,20 +157,12 @@ fun ProfileScreen(navController: NavHostController) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Kembali")
                     }
                 },
-                // Inset status bar sudah dikonsumsi scaffold utama.
                 windowInsets = WindowInsets(0, 0, 0, 0),
             )
         },
         containerColor = MaterialTheme.colorScheme.background,
     ) { innerPadding ->
         when {
-            uiState.uid == null -> {
-                ErrorState(
-                    message = LOGIN_REQUIRED_MESSAGE,
-                    modifier = Modifier.padding(innerPadding),
-                )
-            }
-
             uiState.loading && uiState.profile == null -> {
                 Box(
                     modifier = Modifier
@@ -242,7 +209,7 @@ fun ProfileScreen(navController: NavHostController) {
                             contentAlignment = Alignment.Center,
                         ) {
                             Text(
-                                text = initialsOf(profile.displayName, profile.email),
+                                text = initialsOf(profile.displayName),
                                 color = MaterialTheme.colorScheme.onPrimary,
                                 style = MaterialTheme.typography.headlineMedium,
                                 fontWeight = FontWeight.Bold,
@@ -250,11 +217,7 @@ fun ProfileScreen(navController: NavHostController) {
                         }
                     }
 
-                    // Nama, email + status verifikasi, tanggal bergabung.
                     TFCard(modifier = Modifier.fillMaxWidth()) {
-                        if (uiState.isGuest) {
-                            StatusChip(label = "MODE TAMU", positive = false)
-                        }
                         TFTextField(
                             label = "Nama",
                             value = nameInput,
@@ -278,61 +241,18 @@ fun ProfileScreen(navController: NavHostController) {
                                 nameInput.trim() != profile.displayName,
                             onClick = { viewModel.saveDisplayName(nameInput) },
                         )
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Text(
-                                text = profile.email.ifBlank { "—" },
-                                style = MaterialTheme.typography.bodyMedium,
-                            )
-                            if (profile.emailVerified) {
-                                StatusChip(label = "Terverifikasi", positive = true)
-                            } else {
-                                StatusChip(label = "Belum Verifikasi", positive = false)
-                            }
-                        }
                         if (profile.createdAt > 0L) {
                             val joinedDate = Instant.ofEpochMilli(profile.createdAt)
                                 .atZone(ZoneId.systemDefault())
                                 .toLocalDate()
                             Text(
-                                text = "Bergabung ${DateUtils.formatForDisplay(joinedDate)}",
+                                text = "Mulai memakai aplikasi ${DateUtils.formatForDisplay(joinedDate)}",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
                     }
 
-                    // Info akun: ID pengguna + pintasan Pusat Autentikasi.
-                    SectionTitle("Info Akun", modifier = Modifier.fillMaxWidth())
-                    TFCard(modifier = Modifier.fillMaxWidth()) {
-                        Text(
-                            text = "ID Pengguna",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        Text(
-                            text = uiState.uid.orEmpty(),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        if (uiState.phoneNumber.isNotBlank()) {
-                            Text(
-                                text = "Nomor: ${uiState.phoneNumber}",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                        PrimaryButton(
-                            text = "Buka Pusat Autentikasi",
-                            onClick = {
-                                navController.navigate(Routes.AUTH_CENTER) {
-                                    launchSingleTop = true
-                                }
-                            },
-                        )
-                    }
                     Spacer(Modifier.height(12.dp))
                 }
             }
@@ -340,9 +260,9 @@ fun ProfileScreen(navController: NavHostController) {
     }
 }
 
-/** Inisial nama tampilan (dua huruf pertama) atau email bila nama kosong. */
-private fun initialsOf(displayName: String, email: String): String {
-    val source = displayName.trim().ifBlank { email.substringBefore("@") }
+/** Inisial nama tampilan (dua huruf pertama). */
+private fun initialsOf(displayName: String): String {
+    val source = displayName.trim()
     val parts = source.split(Regex("\\s+")).filter { it.isNotBlank() }
     return when {
         parts.isEmpty() -> "?"

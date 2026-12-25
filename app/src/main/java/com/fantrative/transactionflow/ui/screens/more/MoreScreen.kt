@@ -22,8 +22,6 @@ import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.Category
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Handshake
-import androidx.compose.material.icons.filled.Logout
-import androidx.compose.material.icons.filled.ManageAccounts
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PieChart
@@ -33,9 +31,8 @@ import androidx.compose.material.icons.filled.Savings
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Subscriptions
+import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material.icons.filled.SwapHoriz
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -43,10 +40,6 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -55,7 +48,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.navigation.NavHostController
 import com.fantrative.transactionflow.navigation.Routes
-import com.fantrative.transactionflow.ui.components.ConfirmDialog
 
 /** Satu baris menu pada layar "Lainnya". */
 private data class MoreMenuItem(
@@ -79,19 +71,17 @@ private val moreMenuItems = listOf(
     MoreMenuItem("Keamanan", Icons.Filled.Security, Routes.SECURITY),
     MoreMenuItem("Pengaturan Notifikasi", Icons.Filled.Notifications, Routes.NOTIFICATION_SETTINGS),
     MoreMenuItem("Pengaturan Aplikasi", Icons.Filled.Settings, Routes.SETTINGS),
+    MoreMenuItem("Informasi Sinkronisasi", Icons.Filled.Sync, Routes.SYNC_INFO),
     MoreMenuItem("Profil Saya", Icons.Filled.Person, Routes.PROFILE),
-    MoreMenuItem("Pusat Autentikasi", Icons.Filled.ManageAccounts, Routes.AUTH_CENTER),
 )
 
 /**
- * Tab "Lainnya": seluruh fitur sekunder dalam satu daftar plus tombol keluar
- * akun (dengan dialog konfirmasi karena sifatnya mengakhiri sesi).
+ * Tab "Lainnya": seluruh fitur sekunder dalam satu daftar.
+ * Tidak ada tombol login/logout — aplikasi dipakai langsung tanpa akun.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun MoreScreen(navController: NavHostController, onSignOut: () -> Unit) {
-    var showSignOutDialog by remember { mutableStateOf(false) }
-
+fun MoreScreen(navController: NavHostController) {
     Scaffold(
         modifier = Modifier.fillMaxSize(),
         topBar = {
@@ -129,48 +119,7 @@ fun MoreScreen(navController: NavHostController, onSignOut: () -> Unit) {
                     },
                 )
             }
-
-            item(key = "sign_out") {
-                Button(
-                    onClick = { showSignOutDialog = true },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(top = 20.dp)
-                        .height(52.dp),
-                    shape = MaterialTheme.shapes.medium,
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = MaterialTheme.colorScheme.tertiary,
-                        contentColor = MaterialTheme.colorScheme.onTertiary,
-                    ),
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.Logout,
-                        contentDescription = null,
-                        modifier = Modifier.size(20.dp),
-                    )
-                    Spacer(Modifier.width(8.dp))
-                    Text(
-                        text = "Keluar Akun",
-                        style = MaterialTheme.typography.labelLarge,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                }
-            }
         }
-    }
-
-    if (showSignOutDialog) {
-        ConfirmDialog(
-            title = "Keluar Akun?",
-            message = "Sesi Anda akan diakhiri. Data aman di cloud.",
-            confirmLabel = "Keluar",
-            dismissLabel = "Batal",
-            onConfirm = {
-                showSignOutDialog = false
-                onSignOut()
-            },
-            onDismiss = { showSignOutDialog = false },
-        )
     }
 }
 

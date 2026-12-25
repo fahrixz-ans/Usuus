@@ -1,12 +1,14 @@
 # Transaction Flow
 
+[![Android CI](https://github.com/fahrixz-ans/Usuus/actions/workflows/android-ci.yml/badge.svg)](https://github.com/fahrixz-ans/Usuus/actions/workflows/android-ci.yml)
+
 Aplikasi Android native pengelolaan keuangan pribadi — modern, profesional,
 aman, responsif, dengan sistem pencatatan transaksi lengkap.
 
 - **Package (applicationId)**: `com.fantrative.transaction.flow` (terdaftar di konsol Firebase; namespace Kotlin tetap `com.fantrative.transactionflow`)
 - **Bahasa**: Kotlin (Jetpack Compose + Material 3)
-- **Database utama**: Firebase Cloud Firestore (cache offline persisten bawaan)
-- **Autentikasi**: Firebase Authentication (Google Sign-In via Credential Manager + Email/Password)
+- **Database utama**: Room (offline-first — aplikasi 100% berfungsi tanpa internet); Firestore sebagai cadangan/sinkronisasi cloud otomatis
+- **Tanpa login**: pengguna langsung memakai aplikasi; Firebase Anonymous Auth otomatis & tersembunyi untuk isolasi data cloud
 - **Arsitektur**: MVVM + Clean Architecture proporsional + Repository Pattern + Hilt
 - **minSdk 24 / targetSdk 35** (lihat "Jalur Upgrade" bila ingin naik ke SDK 36+)
 
@@ -14,8 +16,8 @@ aman, responsif, dengan sistem pencatatan transaksi lengkap.
 
 | Fitur | Status |
 | --- | --- |
-| Login Google + Email/Password (registrasi, verifikasi email, lupa/reset password) | ✅ |
-| 24 halaman: Splash, Onboarding, Login, Register, Lupa Password, Verifikasi Email, Beranda, Tambah/Edit Transaksi, Detail Transaksi, Riwayat (+filter & pencarian), Laporan, Kalender, Manajemen Akun, Anggaran, Target Tabungan, Utang & Piutang, Tagihan, Langganan, Transfer, Backup/Restore, Keamanan, Pengaturan Notifikasi, Pengaturan Aplikasi, Profil | ✅ |
+| Tanpa login — aplikasi langsung bisa dipakai (offline-first) | ✅ |
+| Halaman: Onboarding, Beranda (+indikator status sinkronisasi), Tambah/Edit Transaksi, Detail Transaksi, Riwayat (+filter & pencarian), Laporan, Kalender, Manajemen Akun, Anggaran, Target Tabungan, Utang & Piutang, Tagihan, Langganan, Transfer, Backup/Restore, Keamanan, Pengaturan Notifikasi, Pengaturan Aplikasi, Profil, Informasi Sinkronisasi | ✅ |
 | Navigasi bawah 5 bagian: Beranda • Laporan • TAMBAH • Riwayat • Lainnya | ✅ |
 | Dua akun default (Saldo & Cash, saldo awal Rp0) + akun kustom | ✅ |
 | Transfer antar akun = DUA entri terhubung atomik (tidak dihitung pemasukan/pengeluaran) | ✅ |
@@ -35,7 +37,7 @@ aman, responsif, dengan sistem pencatatan transaksi lengkap.
 2. Konfigurasi Firebase **sudah terintegrasi**: `app/google-services.json` dari
    proyek `transaction-flow-381d1` sudah ada dan plugin google-services 4.6.0
    aktif. Langkah yang tersisa (aktifkan Authentication, buat Firestore,
-   SHA-1 untuk Login Google, rules & index) ada di **FIREBASE_SETUP.md**.
+   Anonymous Auth, Firestore, rules & index) ada di **FIREBASE_SETUP.md**.
 3. Build:
    ```bash
    ./gradlew assembleDebug        # APK debug
@@ -95,24 +97,29 @@ app/src/main/java/com/fantrative/transactionflow/
 ## Keputusan teknis penting
 
 1. **Sumber kebenaran saldo = ledger transaksi.** `Account.balanceCurrent`
-   hanyalah cache tampilan yang diperbarui atomik bersama transaksi
-   (`FieldValue.increment`). Saldo dapat dihitung ulang kapan pun dengan
+   hanyalah cache tampilan yang diperbarui atomik dalam transaksi Room yang
+   sama bersama penulisan transaksi. Saldo dapat dihitung ulang kapan pun dengan
    `BalanceEngine` — diuji unit test.
 2. **Transfer = dua entri** (OUT + IN) dengan `transferId` sama, ditulis dalam
-   satu `WriteBatch` bersama pembaruan saldo kedua akun dan metadata transfer.
-   `BalanceEngine.incomeExpenseTotals()` mengeluarkan transfer sehingga tidak
-   pernah terhitung ganda.
-3. **Tanpa Room.** Firestore sudah memiliki cache offline persisten + antrean
-   tulis otomatis. Menambah Room justru menciptakan dua sumber data yang saling
-   bertentangan (dilarang spesifikasi). DataStore dipakai untuk preferensi.
+   satu transaksi Room (`db.withTransaction`) bersama pembaruan saldo kedua
+   akun dan metadata transfer. `BalanceEngine.incomeExpenseTotals()`
+   mengeluarkan transfer sehingga tidak pernah terhitung ganda.
+3. **Offline-first: Room = sumber data utama.** Semua penulisan terjadi pada
+   transaksi Room atomik (data lokal langsung aktif), ditandai status sinkron
+   (`PENDING/SYNCING/SYNCED/FAILED/CONFLICT`, soft delete, UUID stabil), lalu
+   disinkronkan ke Firestore oleh `CloudSyncEngine` + `SyncWorker`
+   (WorkManager, hanya saat ada koneksi). Data lokal tidak pernah dihapus
+   setelah sinkronisasi sukses. DataStore dipakai untuk preferensi.
 4. **Transaksi terjadwal ≠ transaksi aktual.** Transaksi berulang hanya
    menjadi transaksi nyata setelah pengguna menekan "Catat Sekarang"
    (`realizeRecurring`). Target tabungan murni data perencanaan.
 5. **Notifikasi anti-ganda**: ID stabil per (jenis, objek, periode) +
    `setOnlyAlertOnce` + nama unik WorkManager + alarm tepat waktu 21.00
    (fallback otomatis bila izin `SCHEDULE_EXACT_ALARM` dicabuk).
-6. **google-services.json tidak pernah dipalsukan.** Plugin diterapkan
-   kondisional; tanpa file, aplikasi menampilkan petunjuk konfigurasi.
+6. **google-services.json tidak pernah dipalsukan.** File asli disertakan di
+   repo (konfigurasi klien yang juga ikut di dalam APK — bukan kredensial
+   rahasia). Plugin diterapkan kondisional; tanpa file, aplikasi tetap
+   dikompilasi dan berfungsi lokal penuh.
 7. **PIN di-hash PBKDF2 (120.000 iterasi)** — tidak pernah plaintext, tidak
    pernah disinkronkan ke cloud. Pengaturan dicerminkan ke Firestore kecuali
    keamanan perangkat.

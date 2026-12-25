@@ -85,7 +85,7 @@ class AppLockManager @Inject constructor(
     }
 
     // Diinjeksikan lewat setter untuk menghindari dependensi melingkar
-    // (AuthRepository -> AuditLogRepository sudah ada; di sini cukup UID terakhir).
+    // (SyncIdentity -> AuditLogRepository sudah ada; di sini cukup UID terakhir).
     @Volatile
     var currentUid: String? = null
 }

@@ -1,67 +1,104 @@
 package com.fantrative.transactionflow.data.repository
 
+import androidx.room.withTransaction
 import com.fantrative.transactionflow.core.AppResult
 import com.fantrative.transactionflow.core.appResult
-import com.fantrative.transactionflow.data.firebase.FirebaseProvider
-import com.fantrative.transactionflow.data.firebase.FirestoreFlow.observe
-import com.fantrative.transactionflow.data.firebase.FirestoreMappers.recurringToMap
-import com.fantrative.transactionflow.data.firebase.FirestoreMappers.toRecurring
-import com.fantrative.transactionflow.data.firebase.FirestoreMappers.transactionToMap
-import com.fantrative.transactionflow.data.firebase.FirestorePaths
+import com.fantrative.transactionflow.data.local.EntityMappers.toDomain
+import com.fantrative.transactionflow.data.local.EntityMappers.toEntity
+import com.fantrative.transactionflow.data.local.OutboxEntity
+import com.fantrative.transactionflow.data.local.SyncEntityTypes
+import com.fantrative.transactionflow.data.local.SyncOps
+import com.fantrative.transactionflow.data.local.SyncStatus
+import com.fantrative.transactionflow.data.local.TransactionFlowDatabase
+import com.fantrative.transactionflow.data.sync.SyncScheduler
+import com.fantrative.transactionflow.domain.engine.BalanceEngine
+import com.fantrative.transactionflow.domain.model.EntrySource
 import com.fantrative.transactionflow.domain.model.RecurringTransaction
 import com.fantrative.transactionflow.domain.model.Transaction
+import com.fantrative.transactionflow.domain.model.TransactionType
 import com.fantrative.transactionflow.domain.repository.RecurringTransactionRepository
-import com.google.firebase.firestore.FieldValue
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.tasks.await
-import java.time.LocalDate
+import kotlinx.coroutines.flow.map
 import java.time.LocalTime
-import java.time.ZoneId
+import java.util.UUID
 import javax.inject.Inject
 import javax.inject.Singleton
 
-/**
- * Implementasi transaksi berulang. Realisasi SELALU hasil konfirmasi pengguna;
- * sebelum dikonfirmasi, transaksi terjadwal tidak memengaruhi saldo.
- */
+/** Repositori transaksi berulang berbasis Room (offline-first). */
 @Singleton
 class RecurringTransactionRepositoryImpl @Inject constructor(
-    private val firebase: FirebaseProvider,
+    private val db: TransactionFlowDatabase,
+    private val syncScheduler: SyncScheduler,
 ) : RecurringTransactionRepository {
 
-    private val db get() = firebase.requireDb()
+    private val dao = db.recurringDao()
+    private val accountDao = db.accountDao()
+    private val transactionDao = db.transactionDao()
+    private val outboxDao = db.outboxDao()
+
+    private fun now(): Long = System.currentTimeMillis()
+
+    private fun queue(id: String, op: String = SyncOps.UPSERT) =
+        OutboxEntity(entityType = SyncEntityTypes.RECURRING, entityId = id, op = op, enqueuedAt = now())
 
     override fun observeRecurring(uid: String): Flow<List<RecurringTransaction>> =
-        db.collection(FirestorePaths.recurringTransactions(uid)).observe { it.toRecurring() }
+        dao.observeAll().map { rows -> rows.map { it.toDomain() } }
 
     override suspend fun getRecurring(uid: String): AppResult<List<RecurringTransaction>> =
-        appResult("Gagal memuat transaksi berulang.") {
-            db.collection(FirestorePaths.recurringTransactions(uid)).get().await()
-                .documents.map { it.toRecurring() }
-        }
+        appResult("Gagal memuat transaksi berulang.") { dao.getAll().map { it.toDomain() } }
 
     override suspend fun addRecurring(
         uid: String,
         recurring: RecurringTransaction,
     ): AppResult<RecurringTransaction> = appResult("Gagal menambah transaksi berulang.") {
-        val ref = db.collection(FirestorePaths.recurringTransactions(uid)).document()
-        val newRecurring = recurring.copy(id = ref.id, ownerId = uid)
-        ref.set(recurringToMap(newRecurring, isNew = true)).await()
-        newRecurring
+        require(recurring.type != TransactionType.TRANSFER) {
+            "Transaksi berulang harus INCOME atau EXPENSE."
+        }
+        val timestamp = now()
+        val ready = recurring.copy(
+            id = recurring.id.ifBlank { UUID.randomUUID().toString() },
+            ownerId = uid,
+            createdAt = if (recurring.createdAt == 0L) timestamp else recurring.createdAt,
+            updatedAt = timestamp,
+        )
+        db.withTransaction {
+            dao.upsert(ready.toEntity(SyncStatus.PENDING))
+            outboxDao.enqueue(queue(ready.id))
+        }
+        syncScheduler.requestSync()
+        ready
     }
 
     override suspend fun updateRecurring(
         uid: String,
         recurring: RecurringTransaction,
     ): AppResult<Unit> = appResult("Gagal memperbarui transaksi berulang.") {
-        db.document(FirestorePaths.recurringTransaction(uid, recurring.id))
-            .set(recurringToMap(recurring, isNew = false)).await()
+        val timestamp = now()
+        db.withTransaction {
+            val existing = dao.getByIdRaw(recurring.id)
+                ?: error("Transaksi berulang tidak ditemukan.")
+            dao.upsert(
+                recurring.copy(
+                    ownerId = uid,
+                    createdAt = existing.createdAt,
+                    updatedAt = timestamp,
+                ).toEntity(SyncStatus.PENDING),
+            )
+            outboxDao.enqueue(queue(recurring.id))
+        }
+        syncScheduler.requestSync()
         Unit
     }
 
     override suspend fun deleteRecurring(uid: String, recurringId: String): AppResult<Unit> =
         appResult("Gagal menghapus transaksi berulang.") {
-            db.document(FirestorePaths.recurringTransaction(uid, recurringId)).delete().await()
+            val timestamp = now()
+            db.withTransaction {
+                val existing = dao.getByIdRaw(recurringId) ?: return@withTransaction
+                dao.upsert(existing.copy(deleted = true, syncStatus = SyncStatus.PENDING, updatedAt = timestamp))
+                outboxDao.enqueue(queue(recurringId, SyncOps.DELETE))
+            }
+            syncScheduler.requestSync()
             Unit
         }
 
@@ -69,71 +106,77 @@ class RecurringTransactionRepositoryImpl @Inject constructor(
         uid: String,
         recurringId: String,
     ): AppResult<Transaction> = appResult("Gagal merealisasikan transaksi berulang.") {
-        val recurringRef = db.document(FirestorePaths.recurringTransaction(uid, recurringId))
-        val recurring = recurringRef.get().await().toRecurring()
-        require(recurring.id.isNotEmpty() && recurring.isActive) {
-            "Transaksi berulang tidak ditemukan atau tidak aktif."
-        }
-        require(
-            recurring.type != com.fantrative.transactionflow.domain.model.TransactionType.TRANSFER
-        ) { "Transaksi berulang hanya untuk pemasukan/pengeluaran." }
-
-        val txRef = db.collection(FirestorePaths.transactions(uid)).document()
-        val now = java.time.LocalDateTime.now(ZoneId.systemDefault())
-        val tx = Transaction(
-            id = txRef.id,
-            ownerId = uid,
-            type = recurring.type,
-            amount = recurring.amount,
-            categoryId = recurring.categoryId,
-            categoryName = recurring.categoryName,
-            name = recurring.name,
-            accountId = recurring.accountId,
-            accountName = recurring.accountName,
-            note = recurring.note,
-            source = com.fantrative.transactionflow.domain.model.EntrySource.RECURRING,
-            date = LocalDate.now(ZoneId.systemDefault()),
-            time = LocalTime.now(ZoneId.systemDefault()),
-        )
-        val delta = when (tx.type) {
-            com.fantrative.transactionflow.domain.model.TransactionType.INCOME -> tx.amount
-            com.fantrative.transactionflow.domain.model.TransactionType.EXPENSE -> -tx.amount
-            com.fantrative.transactionflow.domain.model.TransactionType.TRANSFER -> 0L
-        }
-        val nextRun = recurring.nextDateAfter(LocalDate.now(ZoneId.systemDefault()))
-        val batch = db.batch()
-        batch.set(txRef, transactionToMap(tx, isNew = true))
-        batch.update(
-            db.document(FirestorePaths.account(uid, tx.accountId)),
-            mapOf(
-                "balanceCurrent" to FieldValue.increment(delta),
-                "updatedAt" to FieldValue.serverTimestamp(),
+        val timestamp = now()
+        var realized: Transaction? = null
+        db.withTransaction {
+            val existing = dao.getByIdRaw(recurringId)
+                ?: error("Transaksi berulang tidak ditemukan.")
+            val template = existing.toDomain()
+            require(template.type != TransactionType.TRANSFER) {
+                "Transaksi berulang bertipe transfer tidak dapat direalisasikan."
+            }
+            val account = accountDao.getById(template.accountId)
+            val txId = UUID.randomUUID().toString()
+            val transaction = Transaction(
+                id = txId,
+                ownerId = uid,
+                type = template.type,
+                amount = template.amount,
+                categoryId = template.categoryId,
+                categoryName = template.categoryName,
+                name = template.name,
+                accountId = template.accountId,
+                accountName = account?.name ?: template.accountName,
+                date = template.nextRunDate,
+                time = LocalTime.now(),
+                note = template.note,
+                source = EntrySource.RECURRING,
+                createdAt = timestamp,
+                updatedAt = timestamp,
             )
-        )
-        batch.update(
-            recurringRef,
-            mapOf(
-                "nextRunDateIso" to nextRun.toString(),
-                "lastRunDateIso" to LocalDate.now(ZoneId.systemDefault()).toString(),
-                "updatedAt" to FieldValue.serverTimestamp(),
+            transactionDao.upsert(transaction.toEntity(SyncStatus.PENDING))
+            if (account != null) {
+                accountDao.adjustBalance(
+                    transaction.accountId,
+                    BalanceEngine.deltaForAccount(transaction, transaction.accountId),
+                )
+                outboxDao.enqueue(
+                    OutboxEntity(entityType = SyncEntityTypes.ACCOUNT, entityId = transaction.accountId, op = SyncOps.UPSERT, enqueuedAt = now()),
+                )
+            }
+            dao.upsert(
+                existing.copy(
+                    nextRunDateIso = template.nextDateAfter(template.nextRunDate).toString(),
+                    lastRunDateIso = template.nextRunDate.toString(),
+                    syncStatus = SyncStatus.PENDING,
+                    updatedAt = timestamp,
+                ),
             )
-        )
-        batch.commit().await()
-        tx
+            outboxDao.enqueue(OutboxEntity(entityType = SyncEntityTypes.TRANSACTION, entityId = txId, op = SyncOps.UPSERT, enqueuedAt = now()))
+            outboxDao.enqueue(queue(recurringId))
+            realized = transaction
+        }
+        syncScheduler.requestSync()
+        realized ?: error("Transaksi gagal dibuat.")
     }
 
-    override suspend fun skipOnce(uid: String, recurringId: String): AppResult<Unit> = appResult(
-        "Gagal melewati siklus transaksi berulang."
-    ) {
-        val recurringRef = db.document(FirestorePaths.recurringTransaction(uid, recurringId))
-        val recurring = recurringRef.get().await().toRecurring()
-        require(recurring.id.isNotEmpty()) { "Transaksi berulang tidak ditemukan." }
-        recurringRef.update(
-            mapOf(
-                "nextRunDateIso" to recurring.nextDateAfter(LocalDate.now(ZoneId.systemDefault())).toString(),
-                "updatedAt" to FieldValue.serverTimestamp(),
-            )
-        ).await()
-        Unit
-    }
+    override suspend fun skipOnce(uid: String, recurringId: String): AppResult<Unit> =
+        appResult("Gagal melewati siklus transaksi berulang.") {
+            val timestamp = now()
+            db.withTransaction {
+                val existing = dao.getByIdRaw(recurringId)
+                    ?: error("Transaksi berulang tidak ditemukan.")
+                val template = existing.toDomain()
+                dao.upsert(
+                    existing.copy(
+                        nextRunDateIso = template.nextDateAfter(template.nextRunDate).toString(),
+                        syncStatus = SyncStatus.PENDING,
+                        updatedAt = timestamp,
+                    ),
+                )
+                outboxDao.enqueue(queue(recurringId))
+            }
+            syncScheduler.requestSync()
+            Unit
+        }
 }

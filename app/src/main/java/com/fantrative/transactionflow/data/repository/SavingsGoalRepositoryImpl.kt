@@ -1,70 +1,108 @@
 package com.fantrative.transactionflow.data.repository
 
+import androidx.room.withTransaction
 import com.fantrative.transactionflow.core.AppResult
 import com.fantrative.transactionflow.core.appResult
-import com.fantrative.transactionflow.data.firebase.FirebaseProvider
-import com.fantrative.transactionflow.data.firebase.FirestoreFlow.observe
-import com.fantrative.transactionflow.data.firebase.FirestoreMappers.contributionToMap
-import com.fantrative.transactionflow.data.firebase.FirestoreMappers.goalToMap
-import com.fantrative.transactionflow.data.firebase.FirestoreMappers.toContribution
-import com.fantrative.transactionflow.data.firebase.FirestoreMappers.toSavingsGoal
-import com.fantrative.transactionflow.data.firebase.FirestorePaths
+import com.fantrative.transactionflow.data.local.EntityMappers.toDomain
+import com.fantrative.transactionflow.data.local.EntityMappers.toEntity
+import com.fantrative.transactionflow.data.local.OutboxEntity
+import com.fantrative.transactionflow.data.local.SyncEntityTypes
+import com.fantrative.transactionflow.data.local.SyncOps
+import com.fantrative.transactionflow.data.local.SyncStatus
+import com.fantrative.transactionflow.data.local.TransactionFlowDatabase
+import com.fantrative.transactionflow.data.sync.SyncScheduler
+import com.fantrative.transactionflow.domain.model.Account
 import com.fantrative.transactionflow.domain.model.SavingsContribution
 import com.fantrative.transactionflow.domain.model.SavingsGoal
 import com.fantrative.transactionflow.domain.repository.SavingsGoalRepository
 import com.fantrative.transactionflow.domain.repository.TransactionRepository
-import com.google.firebase.firestore.FieldValue
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.tasks.await
+import kotlinx.coroutines.flow.map
+import java.time.LocalDate
+import java.util.UUID
 import javax.inject.Inject
 import javax.inject.Singleton
 
+/** Repositori target tabungan berbasis Room (offline-first). */
 @Singleton
 class SavingsGoalRepositoryImpl @Inject constructor(
-    private val firebase: FirebaseProvider,
+    private val db: TransactionFlowDatabase,
     private val transactionRepository: TransactionRepository,
+    private val syncScheduler: SyncScheduler,
 ) : SavingsGoalRepository {
 
-    private val db get() = firebase.requireDb()
+    private val dao = db.savingsGoalDao()
+    private val contributionDao = db.savingsContributionDao()
+    private val accountDao = db.accountDao()
+    private val outboxDao = db.outboxDao()
+
+    private fun now(): Long = System.currentTimeMillis()
+
+    private fun queueGoal(id: String, op: String = SyncOps.UPSERT) = OutboxEntity(
+        entityType = SyncEntityTypes.SAVINGS_GOAL, entityId = id, op = op, enqueuedAt = now(),
+    )
+
+    private fun queueContribution(id: String, op: String = SyncOps.UPSERT) = OutboxEntity(
+        entityType = SyncEntityTypes.SAVINGS_CONTRIBUTION, entityId = id, op = op, enqueuedAt = now(),
+    )
 
     override fun observeGoals(uid: String): Flow<List<SavingsGoal>> =
-        db.collection(FirestorePaths.savingsGoals(uid)).observe { it.toSavingsGoal() }
+        dao.observeAll().map { rows -> rows.map { it.toDomain() } }
 
-    override suspend fun getGoals(uid: String): AppResult<List<SavingsGoal>> = appResult(
-        "Gagal memuat target tabungan."
-    ) {
-        db.collection(FirestorePaths.savingsGoals(uid)).get().await()
-            .documents.map { it.toSavingsGoal() }
-    }
+    override suspend fun getGoals(uid: String): AppResult<List<SavingsGoal>> =
+        appResult("Gagal memuat target tabungan.") { dao.getAll().map { it.toDomain() } }
 
     override suspend fun addGoal(uid: String, goal: SavingsGoal): AppResult<SavingsGoal> =
         appResult("Gagal menambah target tabungan.") {
-            val ref = db.collection(FirestorePaths.savingsGoals(uid)).document()
-            val newGoal = goal.copy(id = ref.id, ownerId = uid)
-            ref.set(goalToMap(newGoal, isNew = true)).await()
-            newGoal
+            val timestamp = now()
+            val ready = goal.copy(
+                id = goal.id.ifBlank { UUID.randomUUID().toString() },
+                ownerId = uid,
+                createdAt = if (goal.createdAt == 0L) timestamp else goal.createdAt,
+                updatedAt = timestamp,
+            )
+            db.withTransaction {
+                dao.upsert(ready.toEntity(SyncStatus.PENDING))
+                outboxDao.enqueue(queueGoal(ready.id))
+            }
+            syncScheduler.requestSync()
+            ready
         }
 
-    override suspend fun updateGoal(uid: String, goal: SavingsGoal): AppResult<Unit> = appResult(
-        "Gagal memperbarui target tabungan."
-    ) {
-        db.document(FirestorePaths.savingsGoal(uid, goal.id))
-            .set(goalToMap(goal, isNew = false))
-            .await()
-        Unit
-    }
+    override suspend fun updateGoal(uid: String, goal: SavingsGoal): AppResult<Unit> =
+        appResult("Gagal memperbarui target tabungan.") {
+            val timestamp = now()
+            db.withTransaction {
+                val existing = dao.getByIdRaw(goal.id)
+                    ?: error("Target tabungan tidak ditemukan.")
+                dao.upsert(
+                    goal.copy(
+                        ownerId = uid,
+                        createdAt = existing.createdAt,
+                        updatedAt = timestamp,
+                    ).toEntity(SyncStatus.PENDING),
+                )
+                outboxDao.enqueue(queueGoal(goal.id))
+            }
+            syncScheduler.requestSync()
+            Unit
+        }
 
-    override suspend fun deleteGoal(uid: String, goalId: String): AppResult<Unit> = appResult(
-        "Gagal menghapus target tabungan."
-    ) {
-        db.document(FirestorePaths.savingsGoal(uid, goalId)).delete().await()
-        Unit
-    }
+    override suspend fun deleteGoal(uid: String, goalId: String): AppResult<Unit> =
+        appResult("Gagal menghapus target tabungan.") {
+            val timestamp = now()
+            db.withTransaction {
+                val existing = dao.getByIdRaw(goalId)
+                    ?: return@withTransaction
+                dao.upsert(existing.copy(deleted = true, syncStatus = SyncStatus.PENDING, updatedAt = timestamp))
+                outboxDao.enqueue(queueGoal(goalId, SyncOps.DELETE))
+            }
+            syncScheduler.requestSync()
+            Unit
+        }
 
     override fun observeContributions(uid: String, goalId: String): Flow<List<SavingsContribution>> =
-        db.collection(FirestorePaths.savingsContributions(uid, goalId))
-            .orderBy("createdAt", com.google.firebase.firestore.Query.Direction.DESCENDING)
-            .observe { it.toContribution() }
+        contributionDao.observeByGoal(goalId).map { rows -> rows.map { it.toDomain() } }
 
     override suspend fun addContribution(
         uid: String,
@@ -73,50 +111,56 @@ class SavingsGoalRepositoryImpl @Inject constructor(
         note: String,
         alsoRecordTransfer: Boolean,
         transferToAccountId: String?,
-    ): AppResult<Unit> = appResult("Gagal menambah kontribusi tabungan.") {
-        val goalRef = db.document(FirestorePaths.savingsGoal(uid, goalId))
-        val contributionRef =
-            db.collection(FirestorePaths.savingsContributions(uid, goalId)).document()
+    ): AppResult<Unit> = appResult("Gagal mencatat kontribusi tabungan.") {
+        require(amount > 0) { "Nominal kontribusi harus lebih dari 0." }
 
-        var linkedTxId = ""
+        // Transfer nyata dicatat lebih dulu (transaksi ROOM atomik sendiri),
+        // sama seperti perilaku sebelumnya.
         if (alsoRecordTransfer && transferToAccountId != null) {
-            // Pengguna memilih untuk benar-benar memindahkan uang: catat transfer
-            // nyata (dari akun Saldo default ke akun tabungan yang dipilih).
-            val accounts = db.collection(FirestorePaths.accounts(uid)).get().await().documents
-            val fromAccount = accounts.firstOrNull {
-                it.getString("name") == com.fantrative.transactionflow.domain.model.Account.DEFAULT_BALANCE_NAME
-            } ?: accounts.firstOrNull()
-            if (fromAccount != null && fromAccount.id != transferToAccountId) {
-                val result = transactionRepository.addTransfer(
-                    uid = uid,
-                    fromAccountId = fromAccount.id,
-                    toAccountId = transferToAccountId,
-                    amount = amount,
-                    date = java.time.LocalDate.now(),
-                    time = java.time.LocalTime.now(),
-                    note = "Kontribusi target tabungan",
-                )
-                linkedTxId = result.dataOrNull()?.first?.id ?: ""
+            val accounts = accountDao.getAll()
+            val sourceAccount = accounts.firstOrNull { it.name == Account.DEFAULT_BALANCE_NAME }
+                ?: accounts.firstOrNull()
+                ?: error("Tidak ada akun untuk mencatat transfer.")
+            transactionRepository.addTransfer(
+                uid = uid,
+                fromAccountId = sourceAccount.id,
+                toAccountId = transferToAccountId,
+                amount = amount,
+                date = LocalDate.now(),
+                time = java.time.LocalTime.now(),
+                note = note.ifBlank { "Kontribusi tabungan" },
+            ).let { result ->
+                if (result is AppResult.Failure) error(result.message)
             }
         }
 
-        val writeBatch = db.batch()
-        val contribution = SavingsContribution(
-            id = contributionRef.id,
-            goalId = goalId,
-            amount = amount,
-            note = note,
-            linkedTransactionId = linkedTxId,
-        )
-        writeBatch.set(contributionRef, contributionToMap(contribution, isNew = true))
-        writeBatch.update(
-            goalRef,
-            mapOf(
-                "savedAmount" to FieldValue.increment(amount),
-                "updatedAt" to FieldValue.serverTimestamp(),
+        val timestamp = now()
+        val contributionId = UUID.randomUUID().toString()
+        db.withTransaction {
+            contributionDao.upsert(
+                SavingsContribution(
+                    id = contributionId,
+                    goalId = goalId,
+                    amount = amount,
+                    date = LocalDate.now(),
+                    note = note,
+                    createdAt = timestamp,
+                ).toEntity(SyncStatus.PENDING),
             )
-        )
-        writeBatch.commit().await()
+            val goal = dao.getByIdRaw(goalId)
+            if (goal != null) {
+                dao.upsert(
+                    goal.copy(
+                        savedAmount = goal.savedAmount + amount,
+                        syncStatus = SyncStatus.PENDING,
+                        updatedAt = timestamp,
+                    ),
+                )
+            }
+            outboxDao.enqueue(queueContribution(contributionId))
+            outboxDao.enqueue(queueGoal(goalId))
+        }
+        syncScheduler.requestSync()
         Unit
     }
 }

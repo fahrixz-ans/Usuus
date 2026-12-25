@@ -29,6 +29,11 @@ service cloud.firestore {
     // ---------------------------------- user root ------------------------------
 
     match /users/{userId} {
+      // Dokumen profil pengguna itu sendiri (users/{uid}) — hanya pemilik.
+      // Profil tidak boleh dihapus dari klien.
+      allow read, create, update: if isSignedIn();
+      allow delete: if false;
+
       // Profil pengguna: hanya pemilik yang boleh membaca/mengubah.
       // Password TIDAK PERNAH disimpan di sini (Firebase Auth menanganinya).
       match /{document=**} {

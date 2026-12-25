@@ -1,13 +1,17 @@
 package com.fantrative.transactionflow.data.firebase
 
+import com.fantrative.transactionflow.data.sync.SyncIdentity
 import javax.inject.Inject
 import javax.inject.Singleton
 
-/** Akses singkat UID pengguna yang sedang login (null bila belum login). */
+/**
+ * Akses UID identitas pengguna. Tanpa login interaktif, UID selalu tersedia
+ * (identitas lokal stabil per instalasi) sehingga aplikasi tidak pernah
+ * menolak penggunaan dengan pesan "silakan login".
+ */
 @Singleton
 class CurrentUser @Inject constructor(
-    private val firebaseProvider: FirebaseProvider,
+    private val identity: SyncIdentity,
 ) {
-    val uid: String?
-        get() = firebaseProvider.auth?.currentUser?.uid
+    val uid: String? get() = identity.uid.takeIf { it.isNotBlank() }
 }

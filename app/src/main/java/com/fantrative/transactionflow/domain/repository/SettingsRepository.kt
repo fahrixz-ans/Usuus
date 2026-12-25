@@ -25,6 +25,9 @@ interface SettingsRepository {
 
     suspend fun saveSmartRules(rules: List<SmartRule>)
 
-    /** Ambil pengaturan dari cloud (dipakai saat login di perangkat baru). */
+    /** Ambil pengaturan dari cloud (sekali per instalasi, dipanggil sync engine). */
     suspend fun pullCloudSettings(uid: String)
+
+    /** Kirim cerminan pengaturan ke cloud (dipanggil sync engine saat online). */
+    suspend fun pushCloudSettingsNow(uid: String)
 }

@@ -14,11 +14,13 @@ import com.fantrative.transactionflow.domain.model.CategoryType
 import com.fantrative.transactionflow.domain.model.Debt
 import com.fantrative.transactionflow.domain.model.DebtPayment
 import com.fantrative.transactionflow.domain.model.DebtStatus
+import com.fantrative.transactionflow.domain.model.EntrySource
 import com.fantrative.transactionflow.domain.model.Frequency
 import com.fantrative.transactionflow.domain.model.Receivable
 import com.fantrative.transactionflow.domain.model.ReceivablePayment
 import com.fantrative.transactionflow.domain.model.ReceivableStatus
 import com.fantrative.transactionflow.domain.model.RecurringTransaction
+import com.fantrative.transactionflow.domain.model.ReimbursementStatus
 import com.fantrative.transactionflow.domain.model.SavingsContribution
 import com.fantrative.transactionflow.domain.model.SavingsGoal
 import com.fantrative.transactionflow.domain.model.SavingsReminder
@@ -27,17 +29,19 @@ import com.fantrative.transactionflow.domain.model.Subscription
 import com.fantrative.transactionflow.domain.model.Transaction
 import com.fantrative.transactionflow.domain.model.TransactionType
 import com.fantrative.transactionflow.domain.model.TransferDirection
-import com.fantrative.transactionflow.domain.model.EntrySource
-import com.fantrative.transactionflow.domain.model.ReimbursementStatus
 import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FieldValue
-import com.google.firebase.firestore.FirebaseFirestore
 import java.time.LocalDate
 import java.time.LocalTime
 
 /**
- * Mapper dua arah domain <-> dokumen Firestore. Nama field di sini HARUS
- * selaras dengan firestore.rules dan firestore.indexes.json.
+ * Mapper dua arah domain <-> dokumen Firestore. Nama field selaras dengan
+ * firestore.rules dan firestore.indexes.json.
+ *
+ * Konvensi timestamp (offline-first):
+ * - createdAt/updatedAt = epochMillis ASLI dari perangkat yang mencatat
+ *   (waktu transaksi pengguna dipertahankan, tidak diubah server).
+ * - syncedAt = FieldValue.serverTimestamp() — waktu server MENERIMA data.
  */
 object FirestoreMappers {
 
@@ -71,7 +75,7 @@ object FirestoreMappers {
 
     // ---------- Account ----------
 
-    fun accountToMap(a: Account, isNew: Boolean): Map<String, Any?> = buildMap {
+    fun accountToMap(a: Account): Map<String, Any?> = buildMap {
         put("ownerId", a.ownerId)
         put("name", a.name)
         put("type", a.type.name)
@@ -79,8 +83,9 @@ object FirestoreMappers {
         put("balanceCurrent", a.balanceCurrent)
         put("isActive", a.isActive)
         put("lowBalanceThreshold", a.lowBalanceThreshold)
-        put("createdAt", if (isNew) FieldValue.serverTimestamp() else a.createdAt)
-        put("updatedAt", FieldValue.serverTimestamp())
+        put("createdAt", a.createdAt)
+        put("updatedAt", a.updatedAt)
+        put("syncedAt", FieldValue.serverTimestamp())
     }
 
     fun DocumentSnapshot.toAccount(): Account = Account(
@@ -101,7 +106,7 @@ object FirestoreMappers {
 
     // ---------- Transaction ----------
 
-    fun transactionToMap(tx: Transaction, isNew: Boolean): Map<String, Any?> = buildMap {
+    fun transactionToMap(tx: Transaction): Map<String, Any?> = buildMap {
         put("ownerId", tx.ownerId)
         put("type", tx.type.name)
         put("direction", tx.direction?.name)
@@ -122,13 +127,20 @@ object FirestoreMappers {
         put("attachments", tx.attachments)
         put(
             "splits",
-            tx.splits.map { mapOf("categoryId" to it.categoryId, "categoryName" to it.categoryName, "amount" to it.amount) }
+            tx.splits.map {
+                mapOf(
+                    "categoryId" to it.categoryId,
+                    "categoryName" to it.categoryName,
+                    "amount" to it.amount,
+                )
+            },
         )
         put("reimbursementStatus", tx.reimbursementStatus.name)
         put("reimbursedAmount", tx.reimbursedAmount)
         put("source", tx.source.name)
-        put("createdAt", if (isNew) FieldValue.serverTimestamp() else tx.createdAt)
-        put("updatedAt", FieldValue.serverTimestamp())
+        put("createdAt", tx.createdAt)
+        put("updatedAt", tx.updatedAt)
+        put("syncedAt", FieldValue.serverTimestamp())
     }
 
     fun DocumentSnapshot.toTransaction(): Transaction = Transaction(
@@ -171,7 +183,7 @@ object FirestoreMappers {
 
     // ---------- Category ----------
 
-    fun categoryToMap(c: Category, isNew: Boolean): Map<String, Any?> = buildMap {
+    fun categoryToMap(c: Category): Map<String, Any?> = buildMap {
         put("ownerId", c.ownerId)
         put("name", c.name)
         put("type", c.type.name)
@@ -179,7 +191,8 @@ object FirestoreMappers {
         put("colorHex", c.colorHex)
         put("isDefault", c.isDefault)
         put("isActive", c.isActive)
-        put("createdAt", if (isNew) FieldValue.serverTimestamp() else c.createdAt)
+        put("createdAt", c.createdAt)
+        put("syncedAt", FieldValue.serverTimestamp())
     }
 
     fun DocumentSnapshot.toCategory(): Category = Category(
@@ -196,7 +209,7 @@ object FirestoreMappers {
 
     // ---------- Budget ----------
 
-    fun budgetToMap(b: Budget, isNew: Boolean): Map<String, Any?> = buildMap {
+    fun budgetToMap(b: Budget): Map<String, Any?> = buildMap {
         put("ownerId", b.ownerId)
         put("name", b.name)
         put("period", b.period.name)
@@ -206,8 +219,9 @@ object FirestoreMappers {
         put("isActive", b.isActive)
         put("lastAlertPeriodKey", b.lastAlertPeriodKey)
         put("lastAlertLevel", b.lastAlertLevel.name)
-        put("createdAt", if (isNew) FieldValue.serverTimestamp() else b.createdAt)
-        put("updatedAt", FieldValue.serverTimestamp())
+        put("createdAt", b.createdAt)
+        put("updatedAt", b.updatedAt)
+        put("syncedAt", FieldValue.serverTimestamp())
     }
 
     fun DocumentSnapshot.toBudget(): Budget = Budget(
@@ -229,7 +243,7 @@ object FirestoreMappers {
 
     // ---------- Savings ----------
 
-    fun goalToMap(g: SavingsGoal, isNew: Boolean): Map<String, Any?> = buildMap {
+    fun goalToMap(g: SavingsGoal): Map<String, Any?> = buildMap {
         put("ownerId", g.ownerId)
         put("name", g.name)
         put("targetAmount", g.targetAmount)
@@ -238,8 +252,9 @@ object FirestoreMappers {
         put("reminder", g.reminder.name)
         put("customDay", g.customDay)
         put("isActive", g.isActive)
-        put("createdAt", if (isNew) FieldValue.serverTimestamp() else g.createdAt)
-        put("updatedAt", FieldValue.serverTimestamp())
+        put("createdAt", g.createdAt)
+        put("updatedAt", g.updatedAt)
+        put("syncedAt", FieldValue.serverTimestamp())
     }
 
     fun DocumentSnapshot.toSavingsGoal(): SavingsGoal = SavingsGoal(
@@ -257,13 +272,15 @@ object FirestoreMappers {
         updatedAt = instant("updatedAt"),
     )
 
-    fun contributionToMap(c: SavingsContribution, isNew: Boolean): Map<String, Any?> = buildMap {
+    fun contributionToMap(c: SavingsContribution): Map<String, Any?> = buildMap {
         put("goalId", c.goalId)
         put("amount", c.amount)
         put("dateIso", c.date.toString())
         put("note", c.note)
         put("linkedTransactionId", c.linkedTransactionId)
-        put("createdAt", if (isNew) FieldValue.serverTimestamp() else c.createdAt)
+        put("createdAt", c.createdAt)
+        put("updatedAt", c.createdAt)
+        put("syncedAt", FieldValue.serverTimestamp())
     }
 
     fun DocumentSnapshot.toContribution(): SavingsContribution = SavingsContribution(
@@ -278,7 +295,7 @@ object FirestoreMappers {
 
     // ---------- Debt ----------
 
-    fun debtToMap(d: Debt, isNew: Boolean): Map<String, Any?> = buildMap {
+    fun debtToMap(d: Debt): Map<String, Any?> = buildMap {
         put("ownerId", d.ownerId)
         put("personName", d.personName)
         put("amountOriginal", d.amountOriginal)
@@ -288,8 +305,9 @@ object FirestoreMappers {
         put("installmentFrequency", d.installmentFrequency.name)
         put("status", d.status.name)
         put("note", d.note)
-        put("createdAt", if (isNew) FieldValue.serverTimestamp() else d.createdAt)
-        put("updatedAt", FieldValue.serverTimestamp())
+        put("createdAt", d.createdAt)
+        put("updatedAt", d.updatedAt)
+        put("syncedAt", FieldValue.serverTimestamp())
     }
 
     fun DocumentSnapshot.toDebt(): Debt = Debt(
@@ -310,13 +328,15 @@ object FirestoreMappers {
         updatedAt = instant("updatedAt"),
     )
 
-    fun debtPaymentToMap(p: DebtPayment, isNew: Boolean): Map<String, Any?> = buildMap {
+    fun debtPaymentToMap(p: DebtPayment): Map<String, Any?> = buildMap {
         put("debtId", p.debtId)
         put("amount", p.amount)
         put("dateIso", p.date.toString())
         put("note", p.note)
         put("linkedTransactionId", p.linkedTransactionId)
-        put("createdAt", if (isNew) FieldValue.serverTimestamp() else p.createdAt)
+        put("createdAt", p.createdAt)
+        put("updatedAt", p.createdAt)
+        put("syncedAt", FieldValue.serverTimestamp())
     }
 
     fun DocumentSnapshot.toDebtPayment(): DebtPayment = DebtPayment(
@@ -331,7 +351,7 @@ object FirestoreMappers {
 
     // ---------- Receivable ----------
 
-    fun receivableToMap(r: Receivable, isNew: Boolean): Map<String, Any?> = buildMap {
+    fun receivableToMap(r: Receivable): Map<String, Any?> = buildMap {
         put("ownerId", r.ownerId)
         put("personName", r.personName)
         put("amountOriginal", r.amountOriginal)
@@ -339,8 +359,9 @@ object FirestoreMappers {
         put("dueDateIso", r.dueDate?.toString())
         put("status", r.status.name)
         put("note", r.note)
-        put("createdAt", if (isNew) FieldValue.serverTimestamp() else r.createdAt)
-        put("updatedAt", FieldValue.serverTimestamp())
+        put("createdAt", r.createdAt)
+        put("updatedAt", r.updatedAt)
+        put("syncedAt", FieldValue.serverTimestamp())
     }
 
     fun DocumentSnapshot.toReceivable(): Receivable = Receivable(
@@ -357,13 +378,15 @@ object FirestoreMappers {
         updatedAt = instant("updatedAt"),
     )
 
-    fun receivablePaymentToMap(p: ReceivablePayment, isNew: Boolean): Map<String, Any?> = buildMap {
+    fun receivablePaymentToMap(p: ReceivablePayment): Map<String, Any?> = buildMap {
         put("receivableId", p.receivableId)
         put("amount", p.amount)
         put("dateIso", p.date.toString())
         put("note", p.note)
         put("linkedTransactionId", p.linkedTransactionId)
-        put("createdAt", if (isNew) FieldValue.serverTimestamp() else p.createdAt)
+        put("createdAt", p.createdAt)
+        put("updatedAt", p.createdAt)
+        put("syncedAt", FieldValue.serverTimestamp())
     }
 
     fun DocumentSnapshot.toReceivablePayment(): ReceivablePayment = ReceivablePayment(
@@ -378,7 +401,7 @@ object FirestoreMappers {
 
     // ---------- Bill ----------
 
-    fun billToMap(b: Bill, isNew: Boolean): Map<String, Any?> = buildMap {
+    fun billToMap(b: Bill): Map<String, Any?> = buildMap {
         put("ownerId", b.ownerId)
         put("name", b.name)
         put("amount", b.amount)
@@ -390,8 +413,9 @@ object FirestoreMappers {
         put("isActive", b.isActive)
         put("lastPaidPeriod", b.lastPaidPeriod)
         put("note", b.note)
-        put("createdAt", if (isNew) FieldValue.serverTimestamp() else b.createdAt)
-        put("updatedAt", FieldValue.serverTimestamp())
+        put("createdAt", b.createdAt)
+        put("updatedAt", b.updatedAt)
+        put("syncedAt", FieldValue.serverTimestamp())
     }
 
     fun DocumentSnapshot.toBill(): Bill = Bill(
@@ -413,7 +437,7 @@ object FirestoreMappers {
 
     // ---------- Subscription ----------
 
-    fun subscriptionToMap(s: Subscription, isNew: Boolean): Map<String, Any?> = buildMap {
+    fun subscriptionToMap(s: Subscription): Map<String, Any?> = buildMap {
         put("ownerId", s.ownerId)
         put("name", s.name)
         put("amount", s.amount)
@@ -423,8 +447,9 @@ object FirestoreMappers {
         put("categoryId", s.categoryId)
         put("isActive", s.isActive)
         put("note", s.note)
-        put("createdAt", if (isNew) FieldValue.serverTimestamp() else s.createdAt)
-        put("updatedAt", FieldValue.serverTimestamp())
+        put("createdAt", s.createdAt)
+        put("updatedAt", s.updatedAt)
+        put("syncedAt", FieldValue.serverTimestamp())
     }
 
     fun DocumentSnapshot.toSubscription(): Subscription = Subscription(
@@ -445,7 +470,7 @@ object FirestoreMappers {
 
     // ---------- Recurring ----------
 
-    fun recurringToMap(r: RecurringTransaction, isNew: Boolean): Map<String, Any?> = buildMap {
+    fun recurringToMap(r: RecurringTransaction): Map<String, Any?> = buildMap {
         put("ownerId", r.ownerId)
         put("name", r.name)
         put("type", r.type.name)
@@ -459,8 +484,9 @@ object FirestoreMappers {
         put("nextRunDateIso", r.nextRunDate.toString())
         put("lastRunDateIso", r.lastRunDate?.toString())
         put("isActive", r.isActive)
-        put("createdAt", if (isNew) FieldValue.serverTimestamp() else r.createdAt)
-        put("updatedAt", FieldValue.serverTimestamp())
+        put("createdAt", r.createdAt)
+        put("updatedAt", r.updatedAt)
+        put("syncedAt", FieldValue.serverTimestamp())
     }
 
     fun DocumentSnapshot.toRecurring(): RecurringTransaction = RecurringTransaction(
@@ -488,14 +514,16 @@ object FirestoreMappers {
     fun auditToMap(entry: AuditLogEntry): Map<String, Any?> = mapOf(
         "event" to entry.event.name,
         "message" to entry.message,
-        "createdAt" to FieldValue.serverTimestamp(),
+        "createdAt" to entry.createdAt,
+        "updatedAt" to entry.createdAt,
+        "syncedAt" to FieldValue.serverTimestamp(),
     )
 
     fun DocumentSnapshot.toAuditLog(): AuditLogEntry = AuditLogEntry(
         id = id,
         ownerId = str("ownerId"),
         event = optStr("event")?.let { runCatching { AuditEvent.valueOf(it) }.getOrNull() }
-            ?: AuditEvent.LOGIN_SUCCESS,
+            ?: AuditEvent.UNKNOWN,
         message = str("message"),
         createdAt = instant("createdAt"),
     )
@@ -512,6 +540,8 @@ object FirestoreMappers {
         outTransactionId: String,
         inTransactionId: String,
         note: String,
+        createdAt: Long,
+        updatedAt: Long,
     ): Map<String, Any?> = mapOf(
         "fromAccountId" to fromAccountId,
         "fromAccountName" to fromAccountName,
@@ -522,13 +552,8 @@ object FirestoreMappers {
         "outTransactionId" to outTransactionId,
         "inTransactionId" to inTransactionId,
         "note" to note,
-        "createdAt" to FieldValue.serverTimestamp(),
+        "createdAt" to createdAt,
+        "updatedAt" to updatedAt,
+        "syncedAt" to FieldValue.serverTimestamp(),
     )
 }
-
-/** util: mengambil ID dokumen baru. */
-fun FirebaseFirestore.newTransactionId(uid: String): String =
-    collection(FirestorePaths.transactions(uid)).document().id
-
-fun FirebaseFirestore.newTransferId(uid: String): String =
-    collection(FirestorePaths.transfers(uid)).document().id

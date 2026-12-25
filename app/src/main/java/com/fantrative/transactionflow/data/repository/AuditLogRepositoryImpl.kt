@@ -1,38 +1,61 @@
 package com.fantrative.transactionflow.data.repository
 
-import com.fantrative.transactionflow.data.firebase.FirebaseProvider
-import com.fantrative.transactionflow.data.firebase.FirestoreFlow.observe
-import com.fantrative.transactionflow.data.firebase.FirestoreMappers.auditToMap
-import com.fantrative.transactionflow.data.firebase.FirestoreMappers.toAuditLog
-import com.fantrative.transactionflow.data.firebase.FirestorePaths
+import androidx.room.withTransaction
+import com.fantrative.transactionflow.data.local.EntityMappers.toDomain
+import com.fantrative.transactionflow.data.local.EntityMappers.toEntity
+import com.fantrative.transactionflow.data.local.OutboxEntity
+import com.fantrative.transactionflow.data.local.SyncEntityTypes
+import com.fantrative.transactionflow.data.local.SyncOps
+import com.fantrative.transactionflow.data.local.SyncStatus
+import com.fantrative.transactionflow.data.local.TransactionFlowDatabase
 import com.fantrative.transactionflow.domain.model.AuditEvent
 import com.fantrative.transactionflow.domain.model.AuditLogEntry
 import com.fantrative.transactionflow.domain.repository.AuditLogRepository
-import com.google.firebase.firestore.Query
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.tasks.await
+import kotlinx.coroutines.flow.map
+import java.util.UUID
 import javax.inject.Inject
 import javax.inject.Singleton
 
+/**
+ * Jejak audit berbasis Room: append-only lokal + diunggah ke Firestore
+ * (koleksi audit_logs tetap append-only di rules). Gagal menulis audit
+ * tidak boleh menggagalkan operasi utama.
+ */
 @Singleton
 class AuditLogRepositoryImpl @Inject constructor(
-    private val firebase: FirebaseProvider,
+    private val db: TransactionFlowDatabase,
 ) : AuditLogRepository {
 
-    private val db get() = firebase.requireDb()
+    private val dao = db.auditLogDao()
+    private val outboxDao = db.outboxDao()
 
     override suspend fun log(uid: String, event: AuditEvent, message: String) {
-        // Audit log tidak boleh menggagalkan operasi utama.
         runCatching {
-            db.collection(FirestorePaths.auditLogs(uid)).document()
-                .set(auditToMap(AuditLogEntry(ownerId = uid, event = event, message = message)))
-                .await()
+            val timestamp = System.currentTimeMillis()
+            val id = UUID.randomUUID().toString()
+            db.withTransaction {
+                dao.insert(
+                    AuditLogEntry(
+                        id = id,
+                        ownerId = uid,
+                        event = event,
+                        message = message,
+                        createdAt = timestamp,
+                    ).toEntity(SyncStatus.PENDING),
+                )
+                outboxDao.enqueue(
+                    OutboxEntity(
+                        entityType = SyncEntityTypes.AUDIT,
+                        entityId = id,
+                        op = SyncOps.UPSERT,
+                        enqueuedAt = timestamp,
+                    ),
+                )
+            }
         }
     }
 
     override fun observeRecent(uid: String, limit: Long): Flow<List<AuditLogEntry>> =
-        db.collection(FirestorePaths.auditLogs(uid))
-            .orderBy("createdAt", Query.Direction.DESCENDING)
-            .limit(limit)
-            .observe { it.toAuditLog() }
+        dao.observeRecent(limit.toInt()).map { rows -> rows.map { it.toDomain() } }
 }

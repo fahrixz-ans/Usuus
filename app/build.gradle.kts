@@ -29,15 +29,14 @@ android {
     compileSdk = 35
 
     defaultConfig {
-        // Harus sama persis dengan package_name di app/google-services.json
-        // (com.fantrative.transaction.flow, terdaftar di konsol Firebase).
-        // Namespace Kotlin tetap com.fantrative.transactionflow — keduanya
-        // sengaja dipisah (applicationId ≠ namespace).
+        // applicationId HARUS sama dengan package_name di google-services.json
+        // (aplikasi terdaftar di Firebase sebagai com.fantrative.transaction.flow).
+        // Namespace kode tetap com.fantrative.transactionflow.
         applicationId = "com.fantrative.transaction.flow"
         minSdk = 24
         targetSdk = 35
-        versionCode = 1
-        versionName = "1.0.0"
+        versionCode = 2
+        versionName = "1.1.0"
 
         testInstrumentationRunner = "com.fantrative.transactionflow.HiltTestRunner"
         vectorDrawables { useSupportLibrary = true }
@@ -70,6 +69,11 @@ android {
 
     buildFeatures {
         compose = true
+    }
+
+    // Skema Room diekspor untuk verifikasi & pengujian migrasi.
+    ksp {
+        arg("room.schemaLocation", "$projectDir/schemas")
     }
 
     packaging {
@@ -111,15 +115,12 @@ dependencies {
     ksp(libs.hilt.ext.compiler)
 
     implementation(platform(libs.firebase.bom))
-    // Catatan: firebase-analytics (contoh umum dari konsol Firebase) tidak
-    // disertakan karena tidak dipakai aplikasi dan menarik artefak berbasis
-    // Kotlin metadata baru yang tidak kompatibel dengan Kotlin 2.1.0.
     implementation(libs.firebase.auth)
     implementation(libs.firebase.firestore)
 
-    implementation(libs.androidx.credentials)
-    implementation(libs.androidx.credentials.play.services)
-    implementation(libs.googleid)
+    implementation(libs.room.runtime)
+    implementation(libs.room.ktx)
+    ksp(libs.room.compiler)
 
     implementation(libs.mlkit.text.recognition)
     implementation(libs.mpandroidchart)

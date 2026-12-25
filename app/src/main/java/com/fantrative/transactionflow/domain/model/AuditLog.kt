@@ -2,11 +2,7 @@ package com.fantrative.transactionflow.domain.model
 
 /** Peristiwa yang dicatat di audit log (jejak keamanan). */
 enum class AuditEvent {
-    LOGIN_SUCCESS,
-    LOGIN_FAILED,
-    LOGOUT,
-    PASSWORD_RESET_REQUESTED,
-    EMAIL_VERIFICATION_SENT,
+    UNKNOWN,
     PIN_ENABLED,
     PIN_CHANGED,
     PIN_DISABLED,
@@ -27,20 +23,13 @@ enum class AuditEvent {
     APP_LOCK_OPENED,
     APP_LOCK_FAILED,
     RESTORE_REJECTED,
-    // Event Authentication Center
-    GUEST_SESSION_STARTED,
-    GUEST_UPGRADED,
-    PROVIDER_LINKED,
-    PROVIDER_UNLINKED,
-    PHONE_OTP_SENT,
-    PASSWORD_CHANGED,
-    ACCOUNT_DELETED,
+    SYNC_FAILED,
 }
 
 data class AuditLogEntry(
     val id: String = "",
     val ownerId: String = "",
-    val event: AuditEvent = AuditEvent.LOGIN_SUCCESS,
+    val event: AuditEvent = AuditEvent.UNKNOWN,
     val message: String = "",
     val createdAt: Long = 0L,
 )

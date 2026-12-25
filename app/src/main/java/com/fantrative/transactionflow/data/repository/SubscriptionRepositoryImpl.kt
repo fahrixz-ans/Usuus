@@ -1,78 +1,117 @@
 package com.fantrative.transactionflow.data.repository
 
+import androidx.room.withTransaction
 import com.fantrative.transactionflow.core.AppResult
 import com.fantrative.transactionflow.core.appResult
-import com.fantrative.transactionflow.data.firebase.FirebaseProvider
-import com.fantrative.transactionflow.data.firebase.FirestoreFlow.observe
-import com.fantrative.transactionflow.data.firebase.FirestoreMappers.subscriptionToMap
-import com.fantrative.transactionflow.data.firebase.FirestoreMappers.toSubscription
-import com.fantrative.transactionflow.data.firebase.FirestoreMappers.transactionToMap
-import com.fantrative.transactionflow.data.firebase.FirestorePaths
+import com.fantrative.transactionflow.data.local.EntityMappers.toDomain
+import com.fantrative.transactionflow.data.local.EntityMappers.toEntity
+import com.fantrative.transactionflow.data.local.OutboxEntity
+import com.fantrative.transactionflow.data.local.SyncEntityTypes
+import com.fantrative.transactionflow.data.local.SyncOps
+import com.fantrative.transactionflow.data.local.SyncStatus
+import com.fantrative.transactionflow.data.local.TransactionFlowDatabase
+import com.fantrative.transactionflow.data.sync.SyncScheduler
+import com.fantrative.transactionflow.domain.engine.BalanceEngine
+import com.fantrative.transactionflow.domain.model.EntrySource
 import com.fantrative.transactionflow.domain.model.Subscription
 import com.fantrative.transactionflow.domain.model.Transaction
 import com.fantrative.transactionflow.domain.model.TransactionType
 import com.fantrative.transactionflow.domain.repository.SubscriptionRepository
-import com.google.firebase.firestore.FieldValue
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.tasks.await
+import kotlinx.coroutines.flow.map
+import java.time.LocalDate
+import java.time.LocalTime
+import java.util.UUID
 import javax.inject.Inject
 import javax.inject.Singleton
 
+/** Repositori langganan berbasis Room (offline-first). */
 @Singleton
 class SubscriptionRepositoryImpl @Inject constructor(
-    private val firebase: FirebaseProvider,
+    private val db: TransactionFlowDatabase,
+    private val syncScheduler: SyncScheduler,
 ) : SubscriptionRepository {
 
-    private val db get() = firebase.requireDb()
+    private val dao = db.subscriptionDao()
+    private val accountDao = db.accountDao()
+    private val transactionDao = db.transactionDao()
+    private val outboxDao = db.outboxDao()
+
+    private fun now(): Long = System.currentTimeMillis()
+
+    private fun queue(id: String, op: String = SyncOps.UPSERT) =
+        OutboxEntity(entityType = SyncEntityTypes.SUBSCRIPTION, entityId = id, op = op, enqueuedAt = now())
 
     override fun observeSubscriptions(uid: String): Flow<List<Subscription>> =
-        db.collection(FirestorePaths.subscriptions(uid)).observe { it.toSubscription() }
+        dao.observeAll().map { rows -> rows.map { it.toDomain() } }
 
-    override suspend fun getSubscriptions(uid: String): AppResult<List<Subscription>> = appResult(
-        "Gagal memuat langganan."
-    ) {
-        db.collection(FirestorePaths.subscriptions(uid)).get().await()
-            .documents.map { it.toSubscription() }
-    }
+    override suspend fun getSubscriptions(uid: String): AppResult<List<Subscription>> =
+        appResult("Gagal memuat langganan.") { dao.getAll().map { it.toDomain() } }
 
-    override suspend fun addSubscription(
-        uid: String,
-        subscription: Subscription,
-    ): AppResult<Subscription> = appResult("Gagal menambah langganan.") {
-        val ref = db.collection(FirestorePaths.subscriptions(uid)).document()
-        val newSubscription = subscription.copy(id = ref.id, ownerId = uid)
-        ref.set(subscriptionToMap(newSubscription, isNew = true)).await()
-        newSubscription
-    }
+    override suspend fun addSubscription(uid: String, subscription: Subscription): AppResult<Subscription> =
+        appResult("Gagal menambah langganan.") {
+            val timestamp = now()
+            val ready = subscription.copy(
+                id = subscription.id.ifBlank { UUID.randomUUID().toString() },
+                ownerId = uid,
+                createdAt = if (subscription.createdAt == 0L) timestamp else subscription.createdAt,
+                updatedAt = timestamp,
+            )
+            db.withTransaction {
+                dao.upsert(ready.toEntity(SyncStatus.PENDING))
+                outboxDao.enqueue(queue(ready.id))
+            }
+            syncScheduler.requestSync()
+            ready
+        }
 
-    override suspend fun updateSubscription(
-        uid: String,
-        subscription: Subscription,
-    ): AppResult<Unit> = appResult("Gagal memperbarui langganan.") {
-        db.document(FirestorePaths.subscription(uid, subscription.id))
-            .set(subscriptionToMap(subscription, isNew = false)).await()
-        Unit
-    }
+    override suspend fun updateSubscription(uid: String, subscription: Subscription): AppResult<Unit> =
+        appResult("Gagal memperbarui langganan.") {
+            val timestamp = now()
+            db.withTransaction {
+                val existing = dao.getByIdRaw(subscription.id)
+                    ?: error("Langganan tidak ditemukan.")
+                dao.upsert(
+                    subscription.copy(
+                        ownerId = uid,
+                        createdAt = existing.createdAt,
+                        updatedAt = timestamp,
+                    ).toEntity(SyncStatus.PENDING),
+                )
+                outboxDao.enqueue(queue(subscription.id))
+            }
+            syncScheduler.requestSync()
+            Unit
+        }
 
-    override suspend fun deleteSubscription(
-        uid: String,
-        subscriptionId: String,
-    ): AppResult<Unit> = appResult("Gagal menghapus langganan.") {
-        db.document(FirestorePaths.subscription(uid, subscriptionId)).delete().await()
-        Unit
-    }
+    override suspend fun deleteSubscription(uid: String, subscriptionId: String): AppResult<Unit> =
+        appResult("Gagal menghapus langganan.") {
+            val timestamp = now()
+            db.withTransaction {
+                val existing = dao.getByIdRaw(subscriptionId) ?: return@withTransaction
+                dao.upsert(existing.copy(deleted = true, syncStatus = SyncStatus.PENDING, updatedAt = timestamp))
+                outboxDao.enqueue(queue(subscriptionId, SyncOps.DELETE))
+            }
+            syncScheduler.requestSync()
+            Unit
+        }
 
     override suspend fun advanceBilling(uid: String, subscriptionId: String): AppResult<Unit> =
-        appResult("Gagal memajukan tanggal tagihan langganan.") {
-            val ref = db.document(FirestorePaths.subscription(uid, subscriptionId))
-            val subscription = ref.get().await().toSubscription()
-            require(subscription.id.isNotEmpty()) { "Langganan tidak ditemukan." }
-            ref.update(
-                mapOf(
-                    "nextBillingDateIso" to subscription.nextDateAfter(subscription.nextBillingDate).toString(),
-                    "updatedAt" to FieldValue.serverTimestamp(),
+        appResult("Gagal memajukan tanggal tagihan.") {
+            val timestamp = now()
+            db.withTransaction {
+                val existing = dao.getByIdRaw(subscriptionId)
+                    ?: error("Langganan tidak ditemukan.")
+                dao.upsert(
+                    existing.copy(
+                        nextBillingDateIso = existing.toDomain().nextDateAfter(existing.toDomain().nextBillingDate).toString(),
+                        syncStatus = SyncStatus.PENDING,
+                        updatedAt = timestamp,
+                    ),
                 )
-            ).await()
+                outboxDao.enqueue(queue(subscriptionId))
+            }
+            syncScheduler.requestSync()
             Unit
         }
 
@@ -81,38 +120,46 @@ class SubscriptionRepositoryImpl @Inject constructor(
         subscription: Subscription,
         accountId: String,
     ): AppResult<Unit> = appResult("Gagal mencatat pembayaran langganan.") {
-        val accountSnapshot = db.document(FirestorePaths.account(uid, accountId)).get().await()
-        require(accountSnapshot.exists()) { "Akun tidak ditemukan." }
-        val txRef = db.collection(FirestorePaths.transactions(uid)).document()
-        val tx = Transaction(
-            id = txRef.id,
-            ownerId = uid,
-            type = TransactionType.EXPENSE,
-            amount = subscription.amount,
-            categoryId = subscription.categoryId,
-            categoryName = "Langganan",
-            name = subscription.name,
-            accountId = accountId,
-            accountName = accountSnapshot.getString("name") ?: "",
-            note = "Pembayaran langganan ${subscription.name}",
-        )
-        val batch = db.batch()
-        batch.set(txRef, transactionToMap(tx, isNew = true))
-        batch.update(
-            db.document(FirestorePaths.account(uid, accountId)),
-            mapOf(
-                "balanceCurrent" to FieldValue.increment(-subscription.amount),
-                "updatedAt" to FieldValue.serverTimestamp(),
+        val timestamp = now()
+        db.withTransaction {
+            val account = accountDao.getById(accountId)
+                ?: error("Akun tidak ditemukan.")
+            val txId = UUID.randomUUID().toString()
+            val expense = Transaction(
+                id = txId,
+                ownerId = uid,
+                type = TransactionType.EXPENSE,
+                amount = subscription.amount,
+                categoryId = subscription.categoryId,
+                categoryName = "Langganan",
+                name = subscription.name,
+                accountId = accountId,
+                accountName = account.name,
+                date = LocalDate.now(),
+                time = LocalTime.now(),
+                note = "Pembayaran langganan ${subscription.name}",
+                source = EntrySource.MANUAL,
+                createdAt = timestamp,
+                updatedAt = timestamp,
             )
-        )
-        batch.update(
-            db.document(FirestorePaths.subscription(uid, subscription.id)),
-            mapOf(
-                "nextBillingDateIso" to subscription.nextDateAfter(subscription.nextBillingDate).toString(),
-                "updatedAt" to FieldValue.serverTimestamp(),
-            )
-        )
-        batch.commit().await()
+            transactionDao.upsert(expense.toEntity(SyncStatus.PENDING))
+            accountDao.adjustBalance(accountId, BalanceEngine.deltaForAccount(expense, accountId))
+
+            val existing = dao.getByIdRaw(subscription.id)
+            if (existing != null) {
+                dao.upsert(
+                    existing.copy(
+                        nextBillingDateIso = subscription.nextDateAfter(subscription.nextBillingDate).toString(),
+                        syncStatus = SyncStatus.PENDING,
+                        updatedAt = timestamp,
+                    ),
+                )
+                outboxDao.enqueue(queue(subscription.id))
+            }
+            outboxDao.enqueue(OutboxEntity(entityType = SyncEntityTypes.TRANSACTION, entityId = txId, op = SyncOps.UPSERT, enqueuedAt = now()))
+            outboxDao.enqueue(OutboxEntity(entityType = SyncEntityTypes.ACCOUNT, entityId = accountId, op = SyncOps.UPSERT, enqueuedAt = now()))
+        }
+        syncScheduler.requestSync()
         Unit
     }
 }

@@ -15,8 +15,6 @@ import com.fantrative.transactionflow.domain.model.Budget
 import com.fantrative.transactionflow.domain.model.SavingsGoal
 import com.fantrative.transactionflow.domain.model.Transaction
 import com.fantrative.transactionflow.domain.repository.AccountRepository
-import com.fantrative.transactionflow.domain.repository.AuthRepository
-import com.fantrative.transactionflow.domain.repository.AuthState
 import com.fantrative.transactionflow.domain.repository.BillRepository
 import com.fantrative.transactionflow.domain.repository.BudgetRepository
 import com.fantrative.transactionflow.domain.repository.SavingsGoalRepository
@@ -40,8 +38,6 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import java.time.YearMonth
 import javax.inject.Inject
-
-private const val LOGIN_REQUIRED_MESSAGE = "Silakan login terlebih dahulu."
 
 /** Jumlah bulan pada grafik arus kas beranda. */
 private const val CASH_FLOW_MONTHS = 6
@@ -100,7 +96,7 @@ class HomeViewModel @Inject constructor(
     private val billRepository: BillRepository,
     private val settingsRepository: SettingsRepository,
     private val currentUser: CurrentUser,
-    private val authRepository: AuthRepository,
+    private val syncStatusTracker: com.fantrative.transactionflow.data.sync.SyncStatusTracker,
 ) : ViewModel() {
 
     private val uid = MutableStateFlow<String?>(null)
@@ -108,10 +104,9 @@ class HomeViewModel @Inject constructor(
     private val _error = MutableStateFlow<String?>(null)
     private val monthly = MutableStateFlow(MonthlySnapshot())
 
-    /** Sesi tamu aktif? Untuk banner MODE TAMU di beranda. */
-    val isGuest: StateFlow<Boolean> = authRepository.authState
-        .map { it is AuthState.Authenticated && it.isAnonymous }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), false)
+    /** Status koneksi + sinkronisasi untuk indikator beranda. */
+    val syncStatus: StateFlow<com.fantrative.transactionflow.data.sync.SyncStatusUi> =
+        syncStatusTracker.status
 
     /** Penanda "data berubah" — memicu pemuatan ulang arus kas. */
     private val dataInvalidated = MutableSharedFlow<Unit>(
@@ -207,16 +202,8 @@ class HomeViewModel @Inject constructor(
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), HomeUiState())
 
     init {
-        // Sesi login: tanpa UID tidak ada data yang bisa dikumpulkan.
-        viewModelScope.launch {
-            val currentUid = currentUser.uid?.takeIf { it.isNotBlank() }
-            if (currentUid == null) {
-                _error.value = LOGIN_REQUIRED_MESSAGE
-                _loading.value = false
-            } else {
-                uid.value = currentUid
-            }
-        }
+        // Identitas lokal selalu tersedia (tanpa login).
+        uid.value = currentUser.uid
         // Setiap data berubah (transaksi/akun/anggaran/target/tagihan),
         // muat ulang arus kas 6 bulan dengan satu query.
         viewModelScope.launch {
@@ -234,14 +221,9 @@ class HomeViewModel @Inject constructor(
         }
     }
 
-    /** Coba lagi setelah galat (mis. jaringan kembali atau sesi login siap). */
+    /** Coba lagi setelah galat (mis. setelah data lokal siap). */
     fun retry() {
-        val currentUid = currentUser.uid?.takeIf { it.isNotBlank() }
-        if (currentUid == null) {
-            _error.value = LOGIN_REQUIRED_MESSAGE
-            _loading.value = false
-            return
-        }
+        val currentUid = currentUser.uid?.takeIf { it.isNotBlank() } ?: return
         _error.value = null
         _loading.value = true
         uid.value = currentUid
